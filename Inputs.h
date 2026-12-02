@@ -9,5 +9,7 @@ enum class Inputs
 	ROTATE,
 	DROP,
 	HOLD,
+	RESTART,
 	QUIT,
+	TOGGLE_MUSIC,
 };

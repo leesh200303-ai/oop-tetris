@@ -73,7 +73,7 @@ public:
 	bool execute(GameContext& ctx) override {
 		flushVoidFlags(ctx);
 
-		const int targetCount = baseFillCount + std::max(0, ctx.fillerBonusCount);
+		const int targetCount = baseFillCount + std::max(0, ctx.fillerAmount);
 		std::vector<std::pair<int, int>> selected;
 		selected.reserve(targetCount);
 
@@ -94,7 +94,7 @@ public:
 		}
 
 		for (const auto& [r, c] : selected) {
-			auto cell = std::make_shared<Cell>(CellState::NORMAL, 0, ctx.event.fillerColor);
+			auto cell = std::make_shared<Cell>(0, ctx.event.fillerColor);
 			ctx.bm.setCell(r, c, cell);
 			ctx.dirtyVoidColumns[c] = true;
 			if (ctx.onFillerCellPlaced) {

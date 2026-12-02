@@ -1,6 +1,6 @@
 ﻿#pragma once
 
-#include <queue>
+#include <cstddef>
 #include <unordered_map>
 #include "AugmentManager.h"
 #include "BlockManager.h"
@@ -8,20 +8,26 @@
 #include "GameContext.h"
 #include "InputManager.h"
 #include "StageManager.h"
+#include "EventManager.h"
+
 #include "Events.h"
-using std::queue;
+#include "Thief.h"
 using std::unordered_map;
+
+enum class SoundCue;
 
 // 전체 게임 데이터 관리 및 진행(루프)
 // 
 class GameManager
 {
+static const int frameInterval = 30;
 private: 
-
-	queue<Events> eventQueue;
-
+	
 	int score = 0, lines = 0;
 	int turnId = 0;
+	std::size_t selectedAugmentIndex = 0;
+	bool gameOver = false;
+	bool gameCleared = false;
 	bool currentPieceCooled = false;
 	bool heldPieceCooled = false;
 	unordered_map<int, BlockType> placedBlockTypes;
@@ -30,18 +36,37 @@ private:
 	DisplayManager dm;
 	InputManager im;
 	StageManager sm;
-
+	EventManager em;
 	AugmentManager am;
 	GameContext ctx;
 
-	void updateBoard(Inputs input, Block& currentBlock, int& tick);
-	void processEvents(Block& currentBlock);
+	Thief thief;
+	
+	bool prepareGame();
+	void restartGame();
+	void cleanupGame();
+
+
+	bool Update(int& tick);
+	void LateUpdate();
+	
+	void updateBoard(Inputs input, int& tick);
+	void handleAugmentSelection(Inputs input);
+	void handleBlockMoved();
+	void handleBlockPlaced(SoundCue contact);
+	void handleEvents();
 	void setupAugmentCallbacks();
+	int getStageLineTarget();
+	void updateStageProgress();
+	void showHUD();
+	void showHUDAndBoard();
+	void showBoardWithCurrentBlock();
+	void showNextAndBoard();
 	void consumeCoolingForNewPiece();
 	void dispatchDestroyedBlocks();
 
 public:
-	int current_stage = 0;
+	// int current_stage = 0;
 	GameManager();
 	void run();
 	void init();

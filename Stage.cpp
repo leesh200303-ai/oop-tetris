@@ -1,15 +1,28 @@
 ﻿#include "Stage.h"
+#include <utility>
 
-
-Stage::Stage(int speed, int stickRate, int clearLine)
-: speed(speed), stickRate(stickRate), clearLine(clearLine) {
-
+Stage::Stage(string stageName, const StageArtFrame& stageArt, StageGimmickSet gimmicks,
+	int speed, int clearLine, float thiefRate, float reinforceRate)
+	: stageName(std::move(stageName)), stageArt(&stageArt), gimmicks(gimmicks),
+	  speed(speed), clearLine(clearLine), thiefRate(thiefRate), reinforceRate(reinforceRate) {
 }
 
-int Stage::getStickRate() {
-	return stickRate;
+string Stage::getStageName() const {
+	return stageName;
 }
 
-int Stage::getClearLine() {
+const StageArtFrame* Stage::getStageArt() const {
+	return stageArt;
+}
+
+StageGimmickSet Stage::getGimmicks() const {
+	return gimmicks;
+}
+
+int Stage::getSpeed() const {
+	return speed;
+}
+
+int Stage::getClearLines() const {
 	return clearLine;
 }

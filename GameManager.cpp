@@ -1,21 +1,38 @@
-#include "GameManager.h"
+﻿#include "GameManager.h"
 #include "Block.h"
+#include "Sound.h"
+#include "StageArt.h"
 #include <Windows.h>
 #include <algorithm>
 #include <cmath>
 #include <unordered_set>
 #include <utility>
 
-static int calcRevealedArtRows(int lines, int clearLine) {
-	const int goal = (std::max)(1, clearLine);
-	return (std::min)(Util::MAXBOARDROW, (lines * Util::MAXBOARDROW) / goal);
-}
-
 GameManager::GameManager() :
-	score(0), lines(0), bm(), dm(), im(), sm(), am(),
-	ctx(score, lines, current_stage, bm, sm) {
+	score(0), lines(0), bm(), dm(), im(), sm(), em(), am(), thief(),
+	ctx(score, lines, sm.getCurrentStageRef(), bm, sm) {
+	
+	// 이벤트 구독 (함수 객체 이용)
+	em.Subscribe(Events::ON_MOVE_BLOCK, [this]() { handleBlockMoved(); });
+	em.Subscribe(Events::ON_ROTATE_BLOCK, [this]() {
+		Sound::instance().play(SoundCue::Rotate);
+		handleBlockMoved();
+	});
+	em.Subscribe(Events::ON_PLACE, [this]() { handleBlockPlaced(SoundCue::Lock); });
+	em.Subscribe(Events::ON_HARD_DROP, [this]() { handleBlockPlaced(SoundCue::Drop); });
+
 	setupAugmentCallbacks();
 }
+
+/*
+절도와 충전재에서 공통으로 사용할 연출 호출 순서.
+재생이 끝날 때까지 게임 루프가 대기하고, 그동안 들어온 키는 재생 직후 버린다.
+
+void GameManager::playAnimation(const Animation& animation) {
+	dm.playAnimation(animation);
+	im.clearPendingInput();
+}
+*/
 
 void GameManager::setupAugmentCallbacks() {
 	ctx.onFillerCellPlaced = [this](int, int, const CellPtr&) {
@@ -28,24 +45,17 @@ void GameManager::setupAugmentCallbacks() {
 	};
 
 	ctx.onFillerLineClear = [this]() -> int {
-		const int cleared = bm.clearFullLines();
+		bool downgradedReinforced = false;
+		const int cleared = bm.clearFullLines(&downgradedReinforced);
 		if (cleared > 0) {
+			Sound::instance().playLineClear(cleared, downgradedReinforced);
 			lines += cleared;
-			score += cleared * (100 + (current_stage * 10) + (rand() % 10));
+			score += cleared * (100 + (sm.getCurrentStage() * 10) + (rand() % 10));
 			ctx.dirtyVoidColumns.fill(true);
 
-			if (lines >= sm.getStageData(current_stage).getClearLine()) {
-				if (current_stage < 9) {
-					current_stage++;
-					lines = 0;
-					am.checkEvent(Events::ON_STAGE_CLEAR, ctx);
-				}
-			}
+			updateStageProgress();
 
-			const int revealed = calcRevealedArtRows(lines, sm.getStageData(current_stage).getClearLine());
-			dm.updateStageArt(current_stage, 0, revealed);
-			dm.showHUD(current_stage, score, lines);
-			dm.showCells(bm.getCellList());
+			showHUDAndBoard();
 
 			const AugmentEventData savedEvent = ctx.event;
 			ctx.event.clearedLines = cleared;
@@ -62,6 +72,20 @@ void GameManager::setupAugmentCallbacks() {
 	ctx.onDispatchChainedEvent = [this](Events chainedEvent) {
 		am.checkEvent(chainedEvent, ctx);
 	};
+}
+
+void GameManager::updateStageProgress() {
+	while (!gameCleared) {
+		const bool finalStageCleared = sm.checkGameCleared(lines);
+		if (!sm.checkStageCleared(lines)) {
+			return;
+		}
+		gameCleared = finalStageCleared;
+		const Stage stage = sm.getCurrentStageData();
+		bm.getSevenBag().setReinforceRate(stage.getReinforceRate());
+		bm.getSevenBag().setGiantEnabled(stage.getGimmicks().has(StageGimmick::GIANT_BLOCK));
+		am.checkEvent(Events::ON_STAGE_CLEAR, ctx);
+	}
 }
 
 void GameManager::consumeCoolingForNewPiece() {
@@ -85,7 +109,7 @@ void GameManager::dispatchDestroyedBlocks() {
 		for (int c = 0; c < Util::MAXBOARDCOL; ++c) {
 			if (cells[r][c] != nullptr && cells[r][c]->getBlockId() != 0) {
 				survivingIds.insert(cells[r][c]->getBlockId());
-			}
+			}	
 		}
 	}
 
@@ -124,78 +148,124 @@ enum class gameMode {
 
 void GameManager::run() {
 	init();
+	Sound::instance().play(SoundCue::Start);
 	dm.showLogo();
-	dm.showOpeningCutScene();
-	while (true) {
-		bm.Resume();
-		bm.resetBlocks();
-		score = 0;
-		lines = 0;
-		turnId = 0;
-		currentPieceCooled = false;
-		heldPieceCooled = false;
-		placedBlockTypes.clear();
-		ctx.dirtyVoidColumns.fill(true);
-		ctx.cooledPiecesRemaining = 0;
-		ctx.event = AugmentEventData{};
-		while (!eventQueue.empty()) eventQueue.pop();
 
-		current_stage = dm.showKeys();
-		dm.showLayout(current_stage, 0);
-		dm.showHUD(current_stage, score, lines);
+	gameOver = !prepareGame();
 
-		int stick_rate = sm.getStageData(current_stage).getStickRate();
-		int tick = 0;
-		int starTick = 0;
-		int starFrame = 0;
-
-		Block currentBlock = bm.make_new_block();
-		consumeCoolingForNewPiece();
-		bm.appendBlock(currentBlock);
-		dm.showNext(bm.getNextBlock());
-		bm.calculateGhostBlock(currentBlock);
-		dm.showCells(bm.getCellList());
-		dm.showGhost(bm.getGhostBlock());
-		dm.showBlock(currentBlock);
-
-		while (true) {
-			const Inputs input = im.checkInput();
-			if (input == Inputs::QUIT) {
-				return;
-			}
-			if (!bm.isPaused()) {
-				updateBoard(input, currentBlock, tick);
-				// 오른쪽 복구 건물 배경의 별빛만 약 240ms(30ms * 8) 주기로 은은하게 갱신
-				if (++starTick >= 8) {
-					starTick = 0;
-					++starFrame;
-					const int revealed = calcRevealedArtRows(lines, sm.getStageData(current_stage).getClearLine());
-					dm.updateStageArt(current_stage, starFrame, revealed);
-				}
-			}
-			Sleep(30);
-		}
+	int tick = 0;
+	while (Update(tick)) {
+		LateUpdate();
+		Sleep(frameInterval);
 	}
+	cleanupGame();
 }
 
-void GameManager::updateBoard(Inputs input, Block& currentBlock, int& tick) {
+bool GameManager::prepareGame() {
+	gameOver = false;
+	gameCleared = false;
+	bm.Resume();
+	bm.resetBlocks();
+	score = 0;
+	lines = 0;
+	turnId = 0;
+	currentPieceCooled = false;
+	heldPieceCooled = false;
+	placedBlockTypes.clear();
+	ctx.dirtyVoidColumns.fill(true);
+	ctx.cooledPiecesRemaining = 0;
+	ctx.event = AugmentEventData{};
+
+	sm.setCurrentStage(dm.showKeys(4) - 1);
+	const Stage stage = sm.getCurrentStageData();
+	bm.getSevenBag().setReinforceRate(stage.getReinforceRate());
+	bm.getSevenBag().setGiantEnabled(stage.getGimmicks().has(StageGimmick::GIANT_BLOCK));
+	dm.showLayout();
+	showHUD();
+	Sound::instance().beginRound();
+
+	if (bm.isGameOver()) {
+		return false;
+	}
+	bm.makeNewBlock();
+	consumeCoolingForNewPiece();
+	bm.appendBlock(bm.getCurrentBlock());
+	showNextAndBoard();
+	return true;
+}
+
+void GameManager::restartGame() {
+	cleanupGame();
+	gameOver = !prepareGame();
+}
+
+void GameManager::cleanupGame() {
+	Sound::instance().resetRound();
+	em.ClearPendingEvents();
+	am.clearAug();
+	ctx.resetAugmentState();
+	thief = Thief{};
+}
+
+#pragma region Update
+bool GameManager::Update(int& tick) {
+	// 한 프레임 단위
+	Inputs input = im.checkInput();
+	if (input == Inputs::QUIT) {
+		return false;
+	}
+	if (input == Inputs::TOGGLE_MUSIC) {
+		Sound::instance().toggleMusic();
+		input = Inputs::NONE;
+	}
+	if (gameOver || gameCleared) {
+		if (input == Inputs::RESTART) {
+			restartGame();
+			tick = 0;
+		}
+		return true;
+	}
+	if (!am.getPendingOffers().empty()) {
+		handleAugmentSelection(input);
+	}
+	else if (!bm.isPaused()) {
+		updateBoard(input, tick);
+	}
+	if (gameCleared) {
+		showHUDAndBoard();
+	}
+	return true;
+}
+
+void GameManager::LateUpdate() {
+	const auto state = gameCleared ? RoundSound::Victory
+		: gameOver ? RoundSound::Defeat : RoundSound::Playing;
+	Sound::instance().updateRound(sm.getCurrentStage(), state);
+}
+
+#pragma endregion
+
+#pragma region updateBoard
+void GameManager::updateBoard(Inputs input, int& tick) {
 	// 재개 시 이전 이벤트를 먼저 마무리한다.
-	if (!eventQueue.empty()) {
-		processEvents(currentBlock);
-		if (bm.isPaused()) {
+	if (em.HasPendingEvents()) {
+		handleEvents();
+		if (gameOver || gameCleared || bm.isPaused()) {
 			return;
 		}
 	}
 
-	im.processInput(input, bm, currentBlock, eventQueue);
+	im.processInput(input, bm, em);
 	if (input == Inputs::DOWN) {
 		tick = 0;
 	}
 	if (input == Inputs::HOLD) {
+		Block& currentBlock = bm.getCurrentBlock();
 		const BlockType heldShape = currentBlock.getType();
 		const int heldBlockId = currentBlock.getBlockid();
 		const bool firstHold = bm.getHeldBlock().getBlockid() == 0;
-		if (bm.holdBlock(currentBlock)) {
+		if (bm.holdBlock()) {
+			Sound::instance().play(SoundCue::Hold);
 			tick = 0;
 			// 홀드 증강 실행 (낙하 중 블록을 잠시 보드에서 제외해 공극 판정 왜곡 방지)
 			bm.removeBlock(currentBlock);
@@ -205,6 +275,9 @@ void GameManager::updateBoard(Inputs input, Block& currentBlock, int& tick) {
 			ctx.event.blockId = heldBlockId;
 			ctx.event.turnId = turnId;
 			am.checkEvent(Events::ON_HOLD, ctx);
+			if (gameCleared) {
+				return;
+			}
 			bm.appendBlock(currentBlock);
 
 			if (firstHold) {
@@ -215,15 +288,12 @@ void GameManager::updateBoard(Inputs input, Block& currentBlock, int& tick) {
 				std::swap(currentPieceCooled, heldPieceCooled);
 			}
 
-			bm.calculateGhostBlock(currentBlock);
-			dm.showCells(bm.getCellList());
-			dm.showGhost(bm.getGhostBlock());
-			dm.showBlock(currentBlock);
+			showBoardWithCurrentBlock();
 
 			dm.showHold(bm.getHeldBlock());
 			dm.showNext(bm.getNextBlock());
 			dm.showCells(bm.getCellList());
-			dm.showHUD(current_stage, score, lines);
+			showHUD();
 		}
 	}
 	if (bm.isPaused()) {
@@ -238,123 +308,173 @@ void GameManager::updateBoard(Inputs input, Block& currentBlock, int& tick) {
 		}
 		if (tick >= fallInterval) {
 			tick = 0;
-			if (bm.moveDown(currentBlock)) {
-				eventQueue.push(Events::ON_MOVE_BLOCK);
+			if (bm.moveDown()) {
+				em.Publish(Events::ON_MOVE_BLOCK);
 			}
 			else {
-				eventQueue.push(Events::ON_PLACE);
+				em.Publish(Events::ON_PLACE);
 			}
 		}
 	}
 
-	processEvents(currentBlock);
+	handleEvents();
+}
+#pragma endregion
+
+#pragma region Augment
+void GameManager::handleAugmentSelection(Inputs input) {
+	const auto& offers = am.getPendingOffers();
+	if (input == Inputs::ROTATE && selectedAugmentIndex > 0) {
+		--selectedAugmentIndex;
+	}
+	else if (input == Inputs::DOWN && selectedAugmentIndex + 1 < offers.size()) {
+		++selectedAugmentIndex;
+	}
+	else if (input == Inputs::DROP && am.selectOffer(selectedAugmentIndex, ctx)) {
+		Sound::instance().play(SoundCue::Choose);
+		dm.clearAugmentPrompt();
+		dm.showLayout();
+		if (gameCleared) {
+			return;
+		}
+		showHUD();
+		dm.showHold(bm.getHeldBlock());
+		showNextAndBoard();
+		bm.Resume();
+		return;
+	}
+	else {
+		return;
+	}
+	Sound::instance().play(SoundCue::Select);
+	dm.showAugmentPanel(offers, selectedAugmentIndex);
+}
+#pragma endregion
+
+void GameManager::showHUD() {
+	dm.showHUD(sm.getCurrentStage() + 1, score, lines, sm.getCurrentStageData().getClearLines());
 }
 
+void GameManager::showHUDAndBoard() {
+	showHUD();
+	dm.showCells(bm.getCellList());
+}
+
+void GameManager::showBoardWithCurrentBlock() {
+	bm.calculateGhostBlock();
+	dm.showCells(bm.getCellList());
+	dm.showGhost(bm.getGhostBlock());
+	dm.showBlock(bm.getCurrentBlock());
+}
+
+void GameManager::showNextAndBoard() {
+	dm.showNext(bm.getNextBlock());
+	showBoardWithCurrentBlock();
+}
+
+#pragma region 이벤트 핸들링
 // queue에 있는 이벤트들 순차 핸들링
-void GameManager::processEvents(Block& currentBlock) {
-	while (!eventQueue.empty() && !bm.isPaused()) {
-		Events e = eventQueue.front();
-		eventQueue.pop();
-
-		switch (e)
-		{
-		case Events::ON_MOVE_BLOCK:
-		case Events::ON_ROTATE_BLOCK:
-			bm.calculateGhostBlock(currentBlock);
-			ctx.event = AugmentEventData{};
-			ctx.event.blockType = currentBlock.getType();
-			ctx.event.blockId = currentBlock.getBlockid();
-			ctx.event.turnId = turnId;
-			am.checkEvent(e, ctx);
-			dm.showCells(bm.getCellList());
-			dm.showGhost(bm.getGhostBlock());
-			dm.showBlock(currentBlock);
-			break;
-
-		case Events::ON_PLACE: {
-			turnId++;
-			placedBlockTypes[currentBlock.getBlockid()] = currentBlock.getType();
-			ctx.dirtyVoidColumns.fill(true);
-
-			// 0. 블록 고정 직후 증강 처리 (줄 제거 검사 전)
-			ctx.event = AugmentEventData{};
-			ctx.event.blockType = currentBlock.getType();
-			ctx.event.blockId = currentBlock.getBlockid();
-			ctx.event.turnId = turnId;
-			am.checkEvent(Events::ON_PLACE, ctx);
-
-			// 1. 먼저 꽉 찬 줄이 있는지 검사하고 삭제
-			int cleared = bm.clearFullLines();
-			if (cleared > 0) {
-				lines += cleared;
-				score += cleared * (100 + (current_stage * 10) + (rand() % 10));
-				ctx.dirtyVoidColumns.fill(true);
-				ctx.event.clearedLines = cleared;
-				ctx.event.isFromFiller = false;
-				dispatchDestroyedBlocks();
-				eventQueue.push(Events::ON_CLEAR_LINE);
-			}
-
-			// 2. 새 블록 생성 및 화면 갱신
-			// currentBlock = bm.make_new_block(sm.getStageData(current_stage).getStickRate());
-			currentBlock = bm.make_new_block();
-			consumeCoolingForNewPiece();
-			bm.appendBlock(currentBlock);
-			dm.showNext(bm.getNextBlock());
-			bm.calculateGhostBlock(currentBlock);
-			dm.showCells(bm.getCellList());
-			dm.showGhost(bm.getGhostBlock());
-			dm.showBlock(currentBlock);
-			break;
-		}
-
-		case Events::ON_CLEAR_LINE: {
-			// 줄 제거 증강 처리 (새로 생성된 낙하 블록은 잠시 보드에서 제외)
-			if (currentBlock.getBlockid() != 0) {
-				bm.removeBlock(currentBlock);
-			}
-			am.checkEvent(Events::ON_CLEAR_LINE, ctx);
-			if (currentBlock.getBlockid() != 0) {
-				bm.appendBlock(currentBlock);
-			}
-
-			// 스테이지 목표 라인 달성 시 다음 스테이지로 이동
-			if (lines >= sm.getStageData(current_stage).getClearLine()) {
-				if (current_stage < 9) {
-					current_stage++;
-					lines = 0;
-					am.checkEvent(Events::ON_STAGE_CLEAR, ctx);
-				}
-			}
-			// 줄이 지워질 때마다 아래에서부터 한 칸씩 건물이 드러나도록 갱신
-			const int revealed = calcRevealedArtRows(lines, sm.getStageData(current_stage).getClearLine());
-			dm.updateStageArt(current_stage, 0, revealed);
-			// 변경된 스탯(스테이지, 점수, 라인 수) 화면에 반영
-			dm.showHUD(current_stage, score, lines);
-			dm.showCells(bm.getCellList());
-			break;
-		}
-
-		default:
-			am.checkEvent(e, ctx);
-			break;
-		}
+void GameManager::handleEvents() {
+    while (!bm.isPaused() && !gameCleared && !gameOver && em.DispatchNext()) {
+		// 루프 내가 비어있는 것이 맞음!
 	}
 }
 
+void GameManager::handleBlockMoved() {
+	showBoardWithCurrentBlock();
+}
+
+
+void GameManager::handleBlockPlaced(SoundCue contact) {
+	auto& sound = Sound::instance();
+	const BlockType placedType = bm.getCurrentBlock().getType();
+	const bool giant = placedType == BlockType::GIANT1 || placedType == BlockType::GIANT2 ||
+		placedType == BlockType::GIANT3;
+	sound.play(giant ? SoundCue::Heavy : contact);
+	turnId++;
+	placedBlockTypes[bm.getCurrentBlock().getBlockid()] = placedType;
+	ctx.dirtyVoidColumns.fill(true);
+
+	// 0. 블록 고정 직후 증강 처리 (줄 제거 검사 전)
+	ctx.event = AugmentEventData{};
+	ctx.event.blockType = bm.getCurrentBlock().getType();
+	ctx.event.blockId = bm.getCurrentBlock().getBlockid();
+	ctx.event.turnId = turnId;
+	am.checkEvent(Events::ON_PLACE, ctx);
+	if (gameCleared) {
+		return;
+	}
+
+	// 1. 먼저 꽉 찬 줄이 있는지 검사하고 삭제
+	bool downgradedReinforced = false;
+	const int cleared = bm.clearFullLines(&downgradedReinforced);
+	if (cleared > 0) {
+		sound.playLineClear(cleared, downgradedReinforced);
+		lines += cleared;
+		score += cleared * (100 + (sm.getCurrentStage() * 10) + (rand() % 10));
+		ctx.dirtyVoidColumns.fill(true);
+		ctx.event.clearedLines = cleared;
+		ctx.event.isFromFiller = false;
+		dispatchDestroyedBlocks();
+		am.checkEvent(Events::ON_CLEAR_LINE, ctx);
+		updateStageProgress();
+		if (gameCleared) {
+			return;
+		}
+	}
+
+	// 훔치려는 블럭이 있는 경우 블럭을 훔침
+	if (thief.hasPendingTarget()) {
+		const int stolenBlockId = thief.stealTargetBlock(bm);
+		if (stolenBlockId != 0) {
+			sound.play(SoundCue::Thief);
+			placedBlockTypes.erase(stolenBlockId);
+			ctx.dirtyVoidColumns.fill(true);
+		}
+	}
+	// 훔치려는 블럭이 없는 경우 무작위로 블럭을 훔칠지를 결정
+	else {
+		float thiefRate = sm.getCurrentStageData().getThiefRate();
+		if (thief.tryTargetBlock(thiefRate, bm) != 0) {
+			sound.play(SoundCue::ThiefWarn);
+		}
+	}
+
+	// 2. 새 블록 생성 및 화면 갱신
+	if (bm.isGameOver()) {
+		gameOver = true;
+		return;
+	}
+	bm.makeNewBlock();
+	consumeCoolingForNewPiece();
+	bm.appendBlock(bm.getCurrentBlock());
+	showNextAndBoard();
+
+	if (cleared > 0) {
+		showHUD();
+		if (lines >= am.getNextOfferLine()) {
+			const auto& offers = am.rollOffersForStage(sm.getCurrentStageData().getGimmicks());
+			if (!offers.empty()) {
+				sound.play(SoundCue::Offer);
+				selectedAugmentIndex = 0;
+				bm.Pause();
+				dm.showAugmentPanel(offers, selectedAugmentIndex);
+			}
+		}
+	}
+}
+#pragma endregion
+
+#pragma region 게임 시작 설정
 void GameManager::init() {
 	bm.resetBlocks();
 	sm.setLine(0);
 	dm.resetab_xy();
-	current_stage = 0;
-	sm.addNewStage(Stage(40, 20, 20));
-	sm.addNewStage(Stage(38, 18, 20));
-	sm.addNewStage(Stage(35, 18, 20));
-	sm.addNewStage(Stage(30, 17, 20));
-	sm.addNewStage(Stage(25, 16, 20));
-	sm.addNewStage(Stage(20, 14, 20));
-	sm.addNewStage(Stage(15, 14, 20));
-	sm.addNewStage(Stage(10, 13, 20));
-	sm.addNewStage(Stage(6, 12, 20));
-	sm.addNewStage(Stage(4, 11, 99999));
+	sm.setCurrentStage(0);
+	int step = 10;
+	sm.addNewStage(Stage("마을", StageArt[0], StageGimmickSet::village(), 1, 1 * step));
+	sm.addNewStage(Stage("광장", StageArt[1], StageGimmickSet::plaza(), 2, 2 * step, 0.05f));
+	sm.addNewStage(Stage("시계탑", StageArt[2], StageGimmickSet::clocktower(), 3, 3 * step, 0.10f, 0.10f));
+	sm.addNewStage(Stage("궁전", StageArt[3], StageGimmickSet::palace(), 4, 4 * step, 0.15f, 0.20f));
 }
+#pragma endregion

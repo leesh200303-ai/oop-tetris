@@ -4,7 +4,7 @@
 
 int main() {
 
-	srand(static_cast<unsigned int>(time(NULL)));
+	srand(time(NULL));
 	GameManager gm;
 	gm.run();
 

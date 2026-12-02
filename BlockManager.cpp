@@ -2,13 +2,9 @@
 #include <stdlib.h>
 
 #include "Util.h"
-#include <iostream>
 #include <Windows.h>
 #include <string>
 #include <utility>
-
-using std::cout;
-using std::endl;
 
 void BlockManager::Pause() {
 	paused = true;
@@ -27,7 +23,6 @@ void BlockManager::resetOffBoardBlocks() {
 	ghostBlock = Block{};
 	pendingSpawn = Block{};
 	holdLockedBlockId = 0;
-	sevenBag.clearNextFirstReservation();
 }
 
 bool BlockManager::isInside(const int row, const int col, const int i, const int j) const {
@@ -37,12 +32,18 @@ bool BlockManager::isInside(const int row, const int col, const int i, const int
 
 void BlockManager::resetBlocks() {
 	cellList = {};
+	currentBlock = Block{};
+	sevenBag.clearBag();
 	resetOffBoardBlocks();
 }
 
-int BlockManager::clearFullLines() {
+int BlockManager::clearFullLines(bool* downgradedReinforced) {
+	// 가득찬 줄을 한 번에 지우고 한 번에 내리기
+	array<bool, ROW> fullRows{};
 	int clearedLines = 0;
+	if (downgradedReinforced) *downgradedReinforced = false;
 
+	// 아래쪽 줄부터 확인
 	for (int r = ROW - 1; r >= 0; r--) {
 		bool isFull = true;
 
@@ -54,19 +55,42 @@ int BlockManager::clearFullLines() {
 		}
 
 		if (isFull) {
+			fullRows[r] = true;
 			clearedLines++;
-
-			for (int k = r; k > 0; k--) {
-				cellList[k] = std::move(cellList[k - 1]);
-			}
-
-			cellList[0].fill(nullptr);
-
-			r++;
 		}
 	}
 
-	return clearedLines; // 지워진 줄 수 반환 (점수 계산용)
+	if (clearedLines == 0) {
+		return 0;
+	}
+
+	// 각 칸에 대해 낙하 거리를 검사
+	for (int c = 0; c < COL; c++) {
+		int fallDistance = 0;
+		for (int r = ROW - 1; r >= 0; r--) {
+			// 현재 칸의 낙하 거리는 같은 열에서 이미 제거한 아래쪽 칸의 수다.
+			CellPtr& cell = cellList[r][c];
+			if (fullRows[r]) {
+				// 강화칸이면 일반 칸으로 변경
+				if (cell->getIsReinforced()) {
+					cell->setType(CellState::NORMAL);
+					if (downgradedReinforced) *downgradedReinforced = true;
+				}
+				// 일반칸이면 
+				else {
+					cell.reset();
+					fallDistance++;
+					continue;
+				}
+			}
+
+			if (fallDistance > 0) {
+				cellList[r + fallDistance][c] = std::move(cell);
+			}
+		}
+	}
+
+	return clearedLines;
 }
 
 const array<array<CellPtr, BlockManager::COL>, BlockManager::ROW>& BlockManager::getCellList() const {
@@ -77,22 +101,14 @@ void BlockManager::setCell(int r, int c, const CellPtr& cell) {
 	if (isInside(r, c, 0, 0)) cellList[r][c] = cell;
 }
 
-Block BlockManager::make_new_block() {
-	
+void BlockManager::makeNewBlock() {
+	currentBlock = takeNextBlock();
+}
+
+Block BlockManager::takeNextBlock() {
 	if (pendingSpawn.getBlockid() != 0) {
 		return std::exchange(pendingSpawn, emptyBlock);
 	}
-	/*
-	int shape;
-	int i;
-	i = rand() % 100;
-	BlockType type = BlockType::I;
-	if (i >= stick_rate) {	//막대기 아닐 확률
-		shape = (rand() % 6) + 1;		//shape에는 1~6의 값이 들어감
-		type = static_cast<BlockType>(shape);
-	}
-	Block bl(type, ++blocks);
-	*/
 	return sevenBag.pop();
 }
 
@@ -146,7 +162,7 @@ bool BlockManager::canPlace(Block& block) const {
 }
 
 
-bool BlockManager::moveBlock(Block& currentBlock, int dr, int dc) {
+bool BlockManager::moveBlock(int dr, int dc) {
 	const int r = currentBlock.getRow();
 	const int c = currentBlock.getCol();
 
@@ -172,14 +188,18 @@ bool BlockManager::moveBlock(Block& currentBlock, int dr, int dc) {
 	return true;
 }
 
-bool BlockManager::holdBlock(Block& currentBlock) {
+bool BlockManager::holdBlock(bool allowGiantHold) {
+	if (currentBlock.isGiant() && !allowGiantHold) {
+		return false;
+	}
+
 	if (currentBlock.getBlockid() == holdLockedBlockId) {
 		return false;
 	}
 
 	const bool firstHold = heldBlock.getBlockid() == 0;
 	if (firstHold && pendingSpawn.getBlockid() == 0) {
-		pendingSpawn = make_new_block();
+		pendingSpawn = takeNextBlock();
 	}
 	Block incoming = firstHold ? pendingSpawn : heldBlock;
 	removeBlock(currentBlock);
@@ -199,12 +219,19 @@ bool BlockManager::holdBlock(Block& currentBlock) {
 	return true;
 }
 
-bool BlockManager::dropBlock(Block& currentBlock) {
+bool BlockManager::dropBlock() {
     const int distance = ghostBlock.getRow() - currentBlock.getRow();
-    return moveBlock(currentBlock, distance, 0);
+    return moveBlock(distance, 0);
 }
 
-void BlockManager::calculateGhostBlock(Block& block) {
+// 다음 블럭을 설치할 수 없으면 게임오버
+bool BlockManager::isGameOver() {
+	Block nextBlock = getNextBlock();
+	return !canPlace(nextBlock);
+}
+
+void BlockManager::calculateGhostBlock() {
+	const Block& block = currentBlock;
 	ghostBlock = block;
 	if (block.getBlockid() == 0) {
 		return;
@@ -244,27 +271,23 @@ const Block& BlockManager::getNextBlock() {
 }
 
 // 기존 함수들은 한 줄로 연결
-bool BlockManager::moveDown(Block& currentBlock) { return moveBlock(currentBlock, 1, 0); }
-bool BlockManager::moveLeft(Block& currentBlock) { return moveBlock(currentBlock, 0, -1); }
-bool BlockManager::moveRight(Block& currentBlock) { return moveBlock(currentBlock, 0, 1); }
+bool BlockManager::moveDown() { return moveBlock(1, 0); }
+bool BlockManager::moveLeft() { return moveBlock(0, -1); }
+bool BlockManager::moveRight() { return moveBlock(0, 1); }
 
-bool BlockManager::rotateBlock(Block& currentBlock) {
-	// 1. O(네모) 블록은 회전할 필요 없음
-	if (currentBlock.getType() == BlockType::O) {
-		return false;
-	}
+bool BlockManager::rotateBlock() {
 
 	const int r = currentBlock.getRow();
 	const int c = currentBlock.getCol();
 
-	// 2. 보드에서 현재 블록 지우기
+	// 1. 보드에서 현재 블록 지우기
 	removeBlock(currentBlock);
 
-	// 3. 기존 Block::rotate90()을 호출해 회전된 모양 미리 계산 (원본은 아직 안 바뀜!)
+	// 2. 기존 Block::rotate90()을 호출해 회전된 모양 미리 계산 (원본은 아직 안 바뀜!)
 	auto& currentCells = currentBlock.getCells();
 	auto rotatedCells = currentBlock.rotate90(currentCells);
 
-	// 4. 회전된 모양이 벽이나 다른 블록과 부딪히는지 검사
+	// 3. 회전된 모양이 벽이나 다른 블록과 부딪히는지 검사
 	for (int i = 0; i < 4; i++) {
 		for (int j = 0; j < 4; j++) {
 			if (rotatedCells[i][j] != nullptr) {
@@ -276,7 +299,7 @@ bool BlockManager::rotateBlock(Block& currentBlock) {
 		}
 	}
 
-	// 5. 안 부딪히면 실제 블록 배열에 회전 결과 덮어쓰고 보드에 그리기
+	// 4. 안 부딪히면 실제 블록 배열에 회전 결과 덮어쓰고 보드에 그리기
 	currentCells = rotatedCells;
 	appendBlock(currentBlock);
 	return true;

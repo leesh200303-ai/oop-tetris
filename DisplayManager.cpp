@@ -1,28 +1,33 @@
+﻿#pragma region 설정
 #include "Colors.h"
 #include "DisplayManager.h"
+#include "Augment.h"
+#include <optional>
 #include <string>
+#include <string_view>
 #include <iostream>
 #include <Windows.h>
 #include <conio.h>
 
-#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
-#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
-#endif
-
-#ifndef DISABLE_NEWLINE_AUTO_WRAP
-#define DISABLE_NEWLINE_AUTO_WRAP 0x0008
-#endif
-
 using std::cin;
-using std::cout;
-using std::endl;
 using std::string;
 using std::wstring;
 using std::to_wstring;
+#pragma endregion
 
+std::optional<std::array<std::wstring, 3>> makeAugmentCardText(
+	std::string_view effectId, const ITrigger& trigger, const IEffect& effect);
+
+static void writeConsoleText(const wstring& text) {
+	DWORD written;
+	WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), text.c_str(),
+		static_cast<DWORD>(text.size()), &written, nullptr);
+}
+
+#pragma region 색상 관련
 static constexpr Colors blockColors[] = {
 	Colors::DARK_BLUE, Colors::DARK_GREEN, Colors::DARK_SKY_BLUE,
-	Colors::DARK_RED, Colors::DARK_VOILET, Colors::DARK_YELLOW
+	Colors::DARK_RED, Colors::DARK_VOILET, Colors::DARK_YELLOW,
 };
 
 static wstring rgbToWstring(int color) {
@@ -33,65 +38,34 @@ static wstring rgbToWstring(int color) {
 	return to_wstring(red) + L";" + to_wstring(green) + L";" + to_wstring(blue);
 }
 
-static void writeConsoleText(const wstring& text) {
-	DWORD written;
-	WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), text.c_str(),
-		static_cast<DWORD>(text.size()), &written, nullptr);
+void DisplayManager::setTextColor(Colors color) {
+
+	const int icolor = static_cast<int>(color);
+	writeConsoleText(L"\x1b[38;2;" + rgbToWstring(icolor) + L"m");
 }
+#pragma endregion
+
 
 static void writeCell(const wstring& background) {
 	// 검정 글자색, 셀 배경색, 윗줄과 오른쪽 구분선
 	writeConsoleText(L"\x1b[0;30;" + background + L";53m \u2595\x1b[0m");
 }
 
-int DisplayManager::detectHalfBlockWidth() {
-	HANDLE hConsole = GetStdHandle(STD_OUTPUT_HANDLE);
-	CONSOLE_SCREEN_BUFFER_INFO before{};
-	CONSOLE_SCREEN_BUFFER_INFO after{};
-	if (!GetConsoleScreenBufferInfo(hConsole, &before)) {
-		return 1;
-	}
-
-	gotoxy(0, 0);
-	GetConsoleScreenBufferInfo(hConsole, &before);
-	writeConsoleText(L"\u2580");
-	GetConsoleScreenBufferInfo(hConsole, &after);
-
-	// 측정에 사용한 첫 칸 원복
-	gotoxy(0, 0);
-	writeConsoleText(L"  ");
-	gotoxy(0, 0);
-
-	const int delta = after.dwCursorPosition.X - before.dwCursorPosition.X;
-	return (delta >= 2) ? 2 : 1;
-}
-
 DisplayManager::DisplayManager() {
-	SetConsoleOutputCP(CP_UTF8);
 
 	HANDLE hConsole = GetStdHandle(STD_OUTPUT_HANDLE);
 	CONSOLE_CURSOR_INFO cursorInfo;
 	GetConsoleCursorInfo(hConsole, &cursorInfo);
-	cursorInfo.bVisible = FALSE;
+	cursorInfo.bVisible = FALSE; 
 	SetConsoleCursorInfo(hConsole, &cursorInfo);
 
-	// 24비트 ANSI TrueColor 출력 및 마지막 열 자동 줄바꿈(스크롤) 방지
-	DWORD mode = 0;
+	// 블록 구분선을 그리기 위한 설정
+	DWORD mode; //unsigned long
 	if (GetConsoleMode(hConsole, &mode)) {
-		SetConsoleMode(hConsole, mode
-			| ENABLE_PROCESSED_OUTPUT
-			| ENABLE_VIRTUAL_TERMINAL_PROCESSING
-			| DISABLE_NEWLINE_AUTO_WRAP);
+		SetConsoleMode(hConsole, mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
 	}
-
-	halfBlockWidth = detectHalfBlockWidth();
 }
 
-void DisplayManager::setTextColor(Colors color) {
-
-	const int icolor = static_cast<int>(color);
-	writeConsoleText(L"\x1b[38;2;" + rgbToWstring(icolor) + L"m");
-}
 
 
 void DisplayManager::gotoxy(int x, int y) {
@@ -119,23 +93,23 @@ void DisplayManager::resetab_xy() {
 }
 
 void DisplayManager::showLogo() {
-	const string logo[] = {
-	"┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
-	"┃  ◆◆◆   ◆◆◆   ◆◆◆    ◆◆     ◆   ◆◆◆           ┃",
-	"┃   ◆    ◆      ◆     ◆ ◆    ◆   ◆             ┃",
-	"┃   ◆    ◆◆◆    ◆     ◆◆     ◆     ◆           ┃",
-	"┃   ◆    ◆      ◆     ◆ ◆    ◆      ◆          ┃",
-	"┃   ◆    ◆◆◆    ◆     ◆  ◆   ◆   ◆◆◆           ┃",
-	"┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛\0"
+	const wstring logo[] = {
+	L"┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
+	L"┃  ◆◆◆   ◆◆◆   ◆◆◆    ◆◆     ◆   ◆◆◆           ┃",
+	L"┃   ◆    ◆      ◆     ◆ ◆    ◆   ◆             ┃",
+	L"┃   ◆    ◆◆◆    ◆     ◆◆     ◆     ◆           ┃",
+	L"┃   ◆    ◆      ◆     ◆ ◆    ◆      ◆          ┃",
+	L"┃   ◆    ◆◆◆    ◆     ◆  ◆   ◆   ◆◆◆           ┃",
+	L"┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛"
 	};
 
 	for (int i = 0; i < 7; i++) {
 		gotoxy(13, 3 + i);
-		cout << logo[i] << endl;
+		writeConsoleText(logo[i] + L"\r\n");
 		Sleep(100);
 	}
 	gotoxy(28, 20);
-	cout << "Please Press Any Key." << endl;
+	writeConsoleText(L"Please Press Any Key.\r\n");
 
 	while (true) {
 		if (_kbhit())
@@ -144,45 +118,10 @@ void DisplayManager::showLogo() {
 
 	}
 
-	(void)_getch();
+	_getch();
 	system("cls");
-}
 
-void DisplayManager::showOpeningCutScene() {
-	cout.flush();
-	system("cls");
-	for (const auto& scene : OpeningCutScenes) {
-		const int totalMs = static_cast<int>(scene.getDurationSeconds() * 1000.0f);
-		const int stepMs = scene.getStarIntervalMs();
-		int elapsed = 0;
-		int starFrame = 0;
 
-		while (elapsed < totalMs) {
-			const auto buffer = CutSceneArt::renderOpeningScene(scene.getSceneId(), starFrame);
-			const auto lines = CutSceneArt::encodeHalfBlockLines(buffer, halfBlockWidth);
-			for (int row = 0; row < static_cast<int>(lines.size()); ++row) {
-				gotoxy(0, row);
-				writeConsoleText(lines[row]);
-			}
-
-			// 키 입력이 들어오면 즉시 오프닝 컷신 스킵
-			int waited = 0;
-			while (waited < stepMs) {
-				if (_kbhit()) {
-					(void)_getch();
-					writeConsoleText(L"\x1b[0m");
-					system("cls");
-					return;
-				}
-				Sleep(20);
-				waited += 20;
-			}
-			elapsed += stepMs;
-			++starFrame;
-		}
-	}
-	writeConsoleText(L"\x1b[0m");
-	system("cls");
 }
 
 void DisplayManager::showGameBoard() {
@@ -200,20 +139,97 @@ void DisplayManager::showGameBoard() {
 	}
 }
 
-void DisplayManager::showLayout(int stage, int revealedRows) {
+void DisplayManager::showLayout() {
 	showPreviewFrame(ab_x - previewWidth, L"HOLD");
 	showGameBoard();
 	showPreviewFrame(ab_x + (COL + 2) * WIDTH, L"NEXT");
-	showStageArt(stage, 0, revealedRows);
+	showStageArt();
 	showControls();
 }
 
-void DisplayManager::showHUD(int level, int score, int lines) {
+static wstring widenAugmentText(const string& text) {
+	const int byteCount = static_cast<int>(text.size());
+	const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), byteCount, nullptr, 0);
+	if (length <= 0) return {};
+
+	wstring wide(length, L' ');
+	MultiByteToWideChar(CP_UTF8, 0, text.data(), byteCount, wide.data(), length);
+	return wide;
+}
+
+static constexpr std::wstring_view augmentPrompt = L"CHOOSE AUGMENT";
+
+void DisplayManager::showAugmentPanel(const std::vector<Augment>& offers, std::size_t selectedIndex) {
+	setTextColor(Colors::YELLOW);
+	gotoxy(ab_x - previewWidth, ab_y - 3);
+	writeConsoleText(wstring(augmentPrompt));
+
+	constexpr int cardHeight = 5;
+	constexpr int cardGap = 1;
+	const int innerWidth = (COL + 2) * WIDTH - 2;
+	const wstring horizontal(innerWidth, L'━');
+	const wstring upperEdge = L"┏" + horizontal + L"┓";
+	const wstring lowerEdge = L"┗" + horizontal + L"┛";
+	const wstring interior = L"┃" + wstring(innerWidth, L' ') + L"┃";
+
+	for (std::size_t index = 0; index < offers.size() && index < 3; ++index) {
+		const bool selected = index == selectedIndex;
+		const int top = ab_y + 1 + static_cast<int>(index) * (cardHeight + cardGap);
+		setTextColor(selected ? Colors::YELLOW : Colors::GRAY);
+
+		gotoxy(ab_x, top);
+		writeConsoleText(upperEdge);
+		for (int row = 1; row < cardHeight - 1; ++row) {
+			gotoxy(ab_x, top + row);
+			writeConsoleText(interior);
+		}
+		gotoxy(ab_x, top + cardHeight - 1);
+		writeConsoleText(lowerEdge);
+
+		const Augment& offer = offers[index];
+		const ITrigger* trigger = offer.getTrigger();
+		const IEffect* effect = offer.getEffect();
+		std::string_view effectId = offer.getBlueprintId();
+		const auto separator = effectId.find('+');
+		if (separator != std::string_view::npos) {
+			effectId.remove_prefix(separator + 1);
+		}
+
+		std::optional<std::array<wstring, 3>> cardText;
+		if (trigger != nullptr && effect != nullptr) {
+			cardText = makeAugmentCardText(effectId, *trigger, *effect);
+		}
+		if (!cardText) {
+			cardText = std::array{
+				widenAugmentText(offer.getName()),
+				trigger != nullptr ? widenAugmentText(trigger->getTriggerDesc()) : wstring{},
+				effect != nullptr ? widenAugmentText(effect->getEffectDesc()) : wstring{}
+			};
+		}
+		int textRow = top + 1;
+		for (const auto& line : *cardText) {
+			gotoxy(ab_x + 1, textRow++);
+			writeConsoleText(line);
+		}
+	}
+}
+
+void DisplayManager::clearAugmentPrompt() {
+	gotoxy(ab_x - previewWidth, ab_y - 3);
+	writeConsoleText(wstring(augmentPrompt.size(), L' '));
+}
+
+void DisplayManager::showHUD(int level, int score, int lines, int lineTarget) {
 	setTextColor(Colors::WHITE);
 	gotoxy(1, 0);
 	writeConsoleText(L"SCORE " + to_wstring(score) + L"          ");
 	gotoxy(22, 0);
-	writeConsoleText(L"LINES " + to_wstring(lines) + L"          ");
+	wstring lineText = L"LINES " + to_wstring(lines);
+	if (lineTarget > 0) {
+		lineText += L" / " + to_wstring(lineTarget);
+	}
+	lineText.resize(20, L' ');
+	writeConsoleText(lineText);
 	gotoxy(42, 0);
 	writeConsoleText(L"STAGE " + to_wstring(level) + L" ");
 }
@@ -237,7 +253,7 @@ void DisplayManager::showHold(const Block& block) {
 		for (int col = 0; col < 4; ++col) {
 			gotoxy(x + col * WIDTH, ab_y + 2 + row);
 			if (cells[row][col]) {
-				drawCell(cells[row][col]->getColor());
+				drawCell(cells[row][col]);
 			}
 			else {
 				writeConsoleText(L"  ");
@@ -253,7 +269,7 @@ void DisplayManager::showNext(const Block& block) {
 		for (int col = 0; col < 4; ++col) {
 			gotoxy(x + col * WIDTH, ab_y + 2 + row);
 			if (cells[row][col]) {
-				drawCell(cells[row][col]->getColor());
+				drawCell(cells[row][col]);
 			}
 			else {
 				writeConsoleText(L"  ");
@@ -266,15 +282,17 @@ void DisplayManager::showGhost(const Block& block) {
 	const auto& cells = block.getCells();
 	for (int row = 0; row < 4; ++row) {
 		for (int col = 0; col < 4; ++col) {
-			if (cells[row][col] != nullptr) {
-				gotoxyFromRC(block.getRow() + row, block.getCol() + col);
-				drawCell(Colors::GRAY);
+			const auto& cell = cells[row][col];
+			if (cell == nullptr) {
+				continue;
 			}
+			gotoxyFromRC(block.getRow() + row, block.getCol() + col);
+			drawCell(cell, static_cast<int>(Colors::GRAY));
 		}
 	}
 }
 
-void DisplayManager::showStageArt(int stage, int starFrame, int revealedRows) {
+void DisplayManager::showStageArt() {
 	const int x = ab_x + (COL + 2) * WIDTH + previewWidth + 6;
 	const int artWidth = 52;
 	for (int row = 0; row < ROW; ++row) {
@@ -287,21 +305,6 @@ void DisplayManager::showStageArt(int stage, int starFrame, int revealedRows) {
 		gotoxy(x + col, ab_y + ROW);
 		drawCell(Colors::DARK_GRAY);
 	}
-	updateStageArt(stage, starFrame, revealedRows);
-}
-
-void DisplayManager::updateStageArt(int stage, int starFrame, int revealedRows) {
-	cout.flush();
-	// 오른쪽 아트 프레임 내부 영역: 가로 48셀(x + WIDTH ~ x + 50), 세로 ROW셀
-	const int innerX = ab_x + (COL + 2) * WIDTH + previewWidth + 6 + WIDTH;
-	const auto building = CutSceneArt::buildingFromStage(stage);
-	const auto buffer = CutSceneArt::renderStageBuilding(building, ROW, starFrame, revealedRows);
-	const auto lines = CutSceneArt::encodeHalfBlockLines(buffer, halfBlockWidth);
-
-	for (int row = 0; row < static_cast<int>(lines.size()); ++row) {
-		gotoxy(innerX, ab_y + row);
-		writeConsoleText(lines[row]);
-	}
 }
 
 void DisplayManager::showControls() {
@@ -310,29 +313,29 @@ void DisplayManager::showControls() {
 	writeConsoleText(L"Arrows: move/rotate/drop  SPACE: hard drop  C: hold  ESC: quit");
 }
 
-int DisplayManager::showKeys() {
+int DisplayManager::showKeys(int maxLevel) {
 	int in = 0;
 	setTextColor(Colors::GRAY);
-	const string ip[] = {
-		"┏━━━━━━━━━<GAME KEY>━━━━━━━━━┓",
-		"┃ UP   : Rotate Block        ┃",
-		"┃ DOWN : Move One-Step Down  ┃",
-		"┃ SPACE: Move Bottom Down    ┃",
-		"┃ LEFT : Move Left           ┃",
-		"┃ RIGHT: Move Right          ┃",
-		"┃ C    : Hold Block          ┃",
-		"┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛"
+	const wstring ip[] = {
+		L"┏━━━━━━━━━<GAME KEY>━━━━━━━━━┓",
+		L"┃ UP   : Rotate Block        ┃",
+		L"┃ DOWN : Move One-Step Down  ┃",
+		L"┃ SPACE: Move Bottom Down    ┃",
+		L"┃ LEFT : Move Left           ┃",
+		L"┃ RIGHT: Move Right          ┃",
+		L"┃ C    : Hold Block          ┃",
+		L"┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛"
 	};
 
 	int row = 7;
 	for (const auto& line : ip) {
 		gotoxy(10, row++);
-		cout << line << endl;
+		writeConsoleText(line + L"\r\n");
 		Sleep(10);
 	}
-	while (in < 1 || in>8) {
+	while (in < 1 || in > maxLevel) {
 		gotoxy(10, 3);
-		cout << "Select Start level[1-8]:       \b\b\b\b\b\b\b";
+		writeConsoleText(L"Select Start level[1-" + to_wstring(maxLevel) + L"]:       \b\b\b\b\b\b\b");
 		cin >> in;
 	}
 	system("cls");
@@ -348,10 +351,10 @@ void DisplayManager::showGameStat(const int level, const int score, const int li
 void DisplayManager::showNextBlockContainer(BlockType type, int level) {
 	int i, j;
 	const Colors color = blockColors[(static_cast<unsigned>(level) + 1) % 6];
-	for (i = 1; i < 7; i++)
+	for (i = 1;i < 7;i++)
 	{
 		gotoxy(33, i);
-		for (j = 0; j < 6; j++)
+		for (j = 0;j < 6;j++)
 		{
 			if (i == 1 || i == 6 || j == 0 || j == 5)
 			{
@@ -367,15 +370,11 @@ void DisplayManager::showNextBlockContainer(BlockType type, int level) {
 
 void DisplayManager::eraseBlock(Block& block) {
 	int r = block.getRow();
-	int c = block.getCol();
-	const auto& cells = block.getCells();
+	int c = block.getCol();	
 	for (int i = 0; i < 4; i++) {
 		for (int j = 0; j < 4; j++) {
 			if (i + r < Util::MAXBOARDROW && j + c < Util::MAXBOARDCOL) {
 				gotoxyFromRC(r + i, c + j);
-				if (cells[i][j] != nullptr) {
-					cout << "";
-				}
 			}
 		}
 	}
@@ -390,7 +389,7 @@ void DisplayManager::showBlock(Block& block) {
 		for (int j = 0; j < 4; j++) {
 			gotoxyFromRC(r + i, c + j);
 			if (cells[i][j] != nullptr) {
-				drawCell(cells[i][j]->getColor());
+				drawCell(cells[i][j]);
 			}
 		}
 	}
@@ -402,15 +401,15 @@ void DisplayManager::showCells(const array<array<CellPtr, Util::MAXBOARDCOL>, Ut
 		for (int c = 0; c < Util::MAXBOARDCOL; c++) {
 			const auto& cell = cellList[r][c];
 			if (cell != nullptr) {
-				gotoxyFromRC(r, c);
+				gotoxyFromRC(r, c); 
 
-				drawCell(cell->getColor());
+				drawCell(cell);
 			}
 			else {
 				gotoxyFromRC(r, c);
 
 				setTextColor(Colors::DARK_GRAY);
-				cout << " .";
+				writeConsoleText(L" .");
 			}
 		}
 	}
@@ -423,4 +422,26 @@ void DisplayManager::drawCell(int color) {
 
 void DisplayManager::drawCell(Colors color) {
 	drawCell(static_cast<int>(color));
+}
+
+void DisplayManager::drawCell(CellPtr cell) {
+	if (cell == nullptr) {
+		return;
+	}
+	drawCell(cell, cell->getColor());
+}
+
+void DisplayManager::drawCell(const CellPtr& cell, int backgroundColor) {
+	if (cell->getIsThiefTargeted()) {
+		// 도둑 셀 렌더링(##)
+		writeConsoleText(L"\x1b[0;38;2;" + rgbToWstring(cell->getColor()) + L"m##\x1b[0m");
+		return;
+	}
+
+	if (!cell->getIsReinforced()) {
+		drawCell(backgroundColor);
+		return;
+	}
+	// 강화 셀 렌더링(==)
+	writeConsoleText(L"\x1b[0;30;48;2;" + rgbToWstring(backgroundColor) + L";53m==\x1b[0m");
 }
