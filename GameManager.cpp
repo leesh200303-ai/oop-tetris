@@ -1,4 +1,4 @@
-﻿#include "GameManager.h"
+#include "GameManager.h"
 #include "Block.h"
 #include "Sound.h"
 #include "StageArt.h"
@@ -24,15 +24,14 @@ GameManager::GameManager() :
 	setupAugmentCallbacks();
 }
 
-/*
-절도와 충전재에서 공통으로 사용할 연출 호출 순서.
-재생이 끝날 때까지 게임 루프가 대기하고, 그동안 들어온 키는 재생 직후 버린다.
-
-void GameManager::playAnimation(const Animation& animation) {
-	dm.playAnimation(animation);
-	im.clearPendingInput();
+int GameManager::getRevealedArtRows() {
+	const int idx = sm.getCurrentStage();
+	const int prevTarget = (idx > 0) ? sm.getStageData(idx - 1).getClearLines() : 0;
+	const int currTarget = sm.getCurrentStageData().getClearLines();
+	const int stageLines = (std::max)(0, lines - prevTarget);
+	const int stageGoal = (std::max)(1, currTarget - prevTarget);
+	return std::clamp((stageLines * Util::MAXBOARDROW) / stageGoal, 0, Util::MAXBOARDROW);
 }
-*/
 
 void GameManager::setupAugmentCallbacks() {
 	ctx.onFillerCellPlaced = [this](int, int, const CellPtr&) {
@@ -55,7 +54,10 @@ void GameManager::setupAugmentCallbacks() {
 
 			updateStageProgress();
 
-			showHUDAndBoard();
+			if (!gameCleared) {
+				dm.updateStageArt(sm.getCurrentStage() + 1, starFrame, getRevealedArtRows());
+				showHUDAndBoard();
+			}
 
 			const AugmentEventData savedEvent = ctx.event;
 			ctx.event.clearedLines = cleared;
@@ -76,6 +78,7 @@ void GameManager::setupAugmentCallbacks() {
 
 void GameManager::updateStageProgress() {
 	while (!gameCleared) {
+		const int prevStage = sm.getCurrentStage();
 		const bool finalStageCleared = sm.checkGameCleared(lines);
 		if (!sm.checkStageCleared(lines)) {
 			return;
@@ -85,6 +88,16 @@ void GameManager::updateStageProgress() {
 		bm.getSevenBag().setReinforceRate(stage.getReinforceRate());
 		bm.getSevenBag().setGiantEnabled(stage.getGimmicks().has(StageGimmick::GIANT_BLOCK));
 		am.checkEvent(Events::ON_STAGE_CLEAR, ctx);
+
+		// 1~4 스테이지 클리어 연출:
+		// 잠시 Pause -> 완성된 건물 뒤에 회전하는 원형 노란 후광 -> Enter 후 다음 스테이지(또는 엔딩)
+		bm.Pause();
+		showHUD();
+		dm.showStageClearHalo(prevStage + 1, finalStageCleared);
+		if (!finalStageCleared) {
+			dm.updateStageArt(sm.getCurrentStage() + 1, starFrame, getRevealedArtRows());
+			bm.Resume();
+		}
 	}
 }
 
@@ -150,6 +163,7 @@ void GameManager::run() {
 	init();
 	Sound::instance().play(SoundCue::Start);
 	dm.showLogo();
+	dm.showOpeningCutScene();
 
 	gameOver = !prepareGame();
 
@@ -164,6 +178,11 @@ void GameManager::run() {
 bool GameManager::prepareGame() {
 	gameOver = false;
 	gameCleared = false;
+	endingShown = false;
+	starTick = 0;
+	starFrame = 0;
+	endingTick = 0;
+	endingFrame = 0;
 	bm.Resume();
 	bm.resetBlocks();
 	score = 0;
@@ -180,7 +199,7 @@ bool GameManager::prepareGame() {
 	const Stage stage = sm.getCurrentStageData();
 	bm.getSevenBag().setReinforceRate(stage.getReinforceRate());
 	bm.getSevenBag().setGiantEnabled(stage.getGimmicks().has(StageGimmick::GIANT_BLOCK));
-	dm.showLayout();
+	dm.showLayout(sm.getCurrentStage() + 1, 0);
 	showHUD();
 	Sound::instance().beginRound();
 
@@ -196,6 +215,7 @@ bool GameManager::prepareGame() {
 
 void GameManager::restartGame() {
 	cleanupGame();
+	system("cls");
 	gameOver = !prepareGame();
 }
 
@@ -219,6 +239,18 @@ bool GameManager::Update(int& tick) {
 		input = Inputs::NONE;
 	}
 	if (gameOver || gameCleared) {
+		if (!endingShown) {
+			endingShown = true;
+			endingTick = 0;
+			endingFrame = 0;
+			dm.showEndingScreen(gameCleared, score, lines, endingFrame, true);
+		}
+		else if (++endingTick >= 4) {
+			endingTick = 0;
+			++endingFrame;
+			dm.showEndingScreen(gameCleared, score, lines, endingFrame, false);
+		}
+
 		if (input == Inputs::RESTART) {
 			restartGame();
 			tick = 0;
@@ -230,9 +262,13 @@ bool GameManager::Update(int& tick) {
 	}
 	else if (!bm.isPaused()) {
 		updateBoard(input, tick);
-	}
-	if (gameCleared) {
-		showHUDAndBoard();
+		if (!gameOver && !gameCleared && !bm.isPaused() && am.getPendingOffers().empty()) {
+			if (++starTick >= 8) {
+				starTick = 0;
+				++starFrame;
+				dm.updateStageArt(sm.getCurrentStage() + 1, starFrame, getRevealedArtRows());
+			}
+		}
 	}
 	return true;
 }
@@ -333,7 +369,7 @@ void GameManager::handleAugmentSelection(Inputs input) {
 	else if (input == Inputs::DROP && am.selectOffer(selectedAugmentIndex, ctx)) {
 		Sound::instance().play(SoundCue::Choose);
 		dm.clearAugmentPrompt();
-		dm.showLayout();
+		dm.showLayout(sm.getCurrentStage() + 1, getRevealedArtRows());
 		if (gameCleared) {
 			return;
 		}
@@ -421,6 +457,7 @@ void GameManager::handleBlockPlaced(SoundCue contact) {
 		if (gameCleared) {
 			return;
 		}
+		dm.updateStageArt(sm.getCurrentStage() + 1, starFrame, getRevealedArtRows());
 	}
 
 	// 훔치려는 블럭이 있는 경우 블럭을 훔침

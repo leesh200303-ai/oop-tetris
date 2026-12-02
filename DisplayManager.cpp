@@ -1,4 +1,4 @@
-﻿#pragma region 설정
+#pragma region 설정
 #include "Colors.h"
 #include "DisplayManager.h"
 #include "Augment.h"
@@ -8,6 +8,14 @@
 #include <iostream>
 #include <Windows.h>
 #include <conio.h>
+
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#endif
+
+#ifndef DISABLE_NEWLINE_AUTO_WRAP
+#define DISABLE_NEWLINE_AUTO_WRAP 0x0008
+#endif
 
 using std::cin;
 using std::string;
@@ -51,19 +59,46 @@ static void writeCell(const wstring& background) {
 	writeConsoleText(L"\x1b[0;30;" + background + L";53m \u2595\x1b[0m");
 }
 
+int DisplayManager::detectHalfBlockWidth() {
+	HANDLE hConsole = GetStdHandle(STD_OUTPUT_HANDLE);
+	CONSOLE_SCREEN_BUFFER_INFO before{};
+	CONSOLE_SCREEN_BUFFER_INFO after{};
+	if (!GetConsoleScreenBufferInfo(hConsole, &before)) {
+		return 1;
+	}
+
+	gotoxy(0, 0);
+	GetConsoleScreenBufferInfo(hConsole, &before);
+	writeConsoleText(L"\u2580");
+	GetConsoleScreenBufferInfo(hConsole, &after);
+
+	gotoxy(0, 0);
+	writeConsoleText(L"  ");
+	gotoxy(0, 0);
+
+	const int delta = after.dwCursorPosition.X - before.dwCursorPosition.X;
+	return (delta >= 2) ? 2 : 1;
+}
+
 DisplayManager::DisplayManager() {
+	SetConsoleOutputCP(CP_UTF8);
 
 	HANDLE hConsole = GetStdHandle(STD_OUTPUT_HANDLE);
 	CONSOLE_CURSOR_INFO cursorInfo;
 	GetConsoleCursorInfo(hConsole, &cursorInfo);
-	cursorInfo.bVisible = FALSE; 
+	cursorInfo.bVisible = FALSE;
 	SetConsoleCursorInfo(hConsole, &cursorInfo);
 
-	// 블록 구분선을 그리기 위한 설정
-	DWORD mode; //unsigned long
+	// 블록 구분선, 24비트 ANSI TrueColor, 마지막 열 자동 줄바꿈 방지 설정
+	DWORD mode = 0;
 	if (GetConsoleMode(hConsole, &mode)) {
-		SetConsoleMode(hConsole, mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+		SetConsoleMode(hConsole, mode
+			| ENABLE_PROCESSED_OUTPUT
+			| ENABLE_VIRTUAL_TERMINAL_PROCESSING
+			| DISABLE_NEWLINE_AUTO_WRAP);
 	}
+
+	halfBlockWidth = detectHalfBlockWidth();
 }
 
 
@@ -118,10 +153,46 @@ void DisplayManager::showLogo() {
 
 	}
 
-	_getch();
+	(void)_getch();
 	system("cls");
+}
 
+void DisplayManager::showOpeningCutScene() {
+	system("cls");
+	for (const auto& scene : OpeningCutScenes) {
+		const int totalMs = static_cast<int>(scene.getDurationSeconds() * 1000.0f);
+		const int stepMs = scene.getStarIntervalMs();
+		int elapsed = 0;
+		int starFrame = 0;
 
+		while (elapsed < totalMs) {
+			const auto buffer = CutSceneArt::renderOpeningScene(scene.getSceneId(), starFrame);
+			const auto lines = CutSceneArt::encodeHalfBlockLines(buffer, halfBlockWidth);
+			for (int row = 0; row < static_cast<int>(lines.size()); ++row) {
+				gotoxy(0, row);
+				writeConsoleText(lines[row]);
+			}
+
+			int waited = 0;
+			while (waited < stepMs) {
+				if (_kbhit()) {
+					const int k = _getch();
+					if (k == 0 || k == 224) {
+						(void)_getch();
+					}
+					writeConsoleText(L"\x1b[0m");
+					system("cls");
+					return;
+				}
+				Sleep(20);
+				waited += 20;
+			}
+			elapsed += stepMs;
+			++starFrame;
+		}
+	}
+	writeConsoleText(L"\x1b[0m");
+	system("cls");
 }
 
 void DisplayManager::showGameBoard() {
@@ -139,11 +210,11 @@ void DisplayManager::showGameBoard() {
 	}
 }
 
-void DisplayManager::showLayout() {
+void DisplayManager::showLayout(int stage, int revealedRows) {
 	showPreviewFrame(ab_x - previewWidth, L"HOLD");
 	showGameBoard();
 	showPreviewFrame(ab_x + (COL + 2) * WIDTH, L"NEXT");
-	showStageArt();
+	showStageArt(stage, 0, revealedRows);
 	showControls();
 }
 
@@ -292,7 +363,7 @@ void DisplayManager::showGhost(const Block& block) {
 	}
 }
 
-void DisplayManager::showStageArt() {
+void DisplayManager::showStageArt(int stage, int starFrame, int revealedRows) {
 	const int x = ab_x + (COL + 2) * WIDTH + previewWidth + 6;
 	const int artWidth = 52;
 	for (int row = 0; row < ROW; ++row) {
@@ -305,6 +376,104 @@ void DisplayManager::showStageArt() {
 		gotoxy(x + col, ab_y + ROW);
 		drawCell(Colors::DARK_GRAY);
 	}
+	updateStageArt(stage, starFrame, revealedRows);
+}
+
+void DisplayManager::updateStageArt(int stage, int starFrame, int revealedRows) {
+	const int innerX = ab_x + (COL + 2) * WIDTH + previewWidth + 6 + WIDTH;
+	const auto building = CutSceneArt::buildingFromStage(stage);
+	const auto buffer = CutSceneArt::renderStageBuilding(building, ROW, starFrame, revealedRows);
+	const auto lines = CutSceneArt::encodeHalfBlockLines(buffer, halfBlockWidth);
+
+	for (int row = 0; row < static_cast<int>(lines.size()); ++row) {
+		gotoxy(innerX, ab_y + row);
+		writeConsoleText(lines[row]);
+	}
+}
+
+void DisplayManager::showStageClearHalo(int clearedStage, bool isFinalStage) {
+	const int frameX = ab_x + (COL + 2) * WIDTH + previewWidth + 6;
+	const int innerX = frameX + WIDTH;
+	const auto building = CutSceneArt::buildingFromStage(clearedStage);
+
+	// 1) 완성된 건물(100%)을 먼저 보여주고 짧게 pause
+	updateStageArt(clearedStage, 0, ROW);
+	Sleep(350);
+
+	// 이전에 쌓여있던 키 입력 비우기
+	while (_kbhit()) {
+		const int k = _getch();
+		if (k == 0 || k == 224) (void)_getch();
+	}
+
+	// 오른쪽 아트 하단에 Enter 안내 문구 출력
+	setTextColor(Colors::YELLOW);
+	gotoxy(frameX, ab_y + ROW + 1);
+	if (isFinalStage) {
+		writeConsoleText(L"  [ ALL CLEAR! PRESS ENTER FOR ENDING ]   ");
+	}
+	else {
+		writeConsoleText(L"  [ STAGE " + to_wstring(clearedStage) + L" CLEAR! PRESS ENTER >> ]      ");
+	}
+
+	// 2) 완성된 건물 뒤에서 원형 노란 후광이 회전하며 Enter 입력 대기
+	int haloFrame = 0;
+	while (true) {
+		const auto buffer = CutSceneArt::renderStageClearHalo(building, ROW, haloFrame);
+		const auto lines = CutSceneArt::encodeHalfBlockLines(buffer, halfBlockWidth);
+		for (int row = 0; row < static_cast<int>(lines.size()); ++row) {
+			gotoxy(innerX, ab_y + row);
+			writeConsoleText(lines[row]);
+		}
+
+		// 75ms 동안 15ms 간격으로 Enter 키 폴링
+		for (int waited = 0; waited < 75; waited += 15) {
+			if (_kbhit()) {
+				const int key = _getch();
+				if (key == 0 || key == 224) {
+					(void)_getch(); // 방향키 등 확장키 소비
+				}
+				else if (key == '\r' || key == '\n') {
+					// 하단 안내줄 정리 후 다음 스테이지(또는 엔딩)로 진행
+					gotoxy(frameX, ab_y + ROW + 1);
+					writeConsoleText(L"                                            ");
+					showControls();
+					return;
+				}
+			}
+			Sleep(15);
+		}
+		++haloFrame;
+	}
+}
+
+void DisplayManager::showEndingScreen(bool victory, int score, int lines, int animFrame, bool clearFirst) {
+	if (clearFirst) {
+		system("cls");
+	}
+
+	const auto scene = victory ? CutSceneArt::EndingSceneId::VICTORY : CutSceneArt::EndingSceneId::GAME_OVER;
+	const auto buffer = CutSceneArt::renderEndingScene(scene, animFrame);
+	const auto encoded = CutSceneArt::encodeHalfBlockLines(buffer, halfBlockWidth);
+
+	// 0~28행: 108x29 전체화면 엔딩 일러스트 (29행은 결과 상태 바용으로 확보)
+	const int drawRows = (std::min)(static_cast<int>(encoded.size()), CutSceneArt::OPENING_ROWS - 1);
+	for (int row = 0; row < drawRows; ++row) {
+		gotoxy(0, row);
+		writeConsoleText(encoded[row]);
+	}
+
+	// 29행: 최종 점수 및 재시작/종료 안내 바
+	gotoxy(0, CutSceneArt::OPENING_ROWS - 1);
+	setTextColor(victory ? Colors::YELLOW : Colors::RED);
+	wstring footer = victory
+		? L"  [ VILLAGE RESTORED! ]  SCORE: "
+		: L"  [ GAME OVER ]          SCORE: ";
+	footer += to_wstring(score) + L"   LINES: " + to_wstring(lines) + L"   |   [R] RESTART   [ESC] QUIT";
+	if (footer.size() < static_cast<size_t>(CutSceneArt::OPENING_COLS)) {
+		footer.resize(CutSceneArt::OPENING_COLS, L' ');
+	}
+	writeConsoleText(footer + L"\x1b[0m");
 }
 
 void DisplayManager::showControls() {
@@ -351,10 +520,10 @@ void DisplayManager::showGameStat(const int level, const int score, const int li
 void DisplayManager::showNextBlockContainer(BlockType type, int level) {
 	int i, j;
 	const Colors color = blockColors[(static_cast<unsigned>(level) + 1) % 6];
-	for (i = 1;i < 7;i++)
+	for (i = 1; i < 7; i++)
 	{
 		gotoxy(33, i);
-		for (j = 0;j < 6;j++)
+		for (j = 0; j < 6; j++)
 		{
 			if (i == 1 || i == 6 || j == 0 || j == 5)
 			{
@@ -370,7 +539,7 @@ void DisplayManager::showNextBlockContainer(BlockType type, int level) {
 
 void DisplayManager::eraseBlock(Block& block) {
 	int r = block.getRow();
-	int c = block.getCol();	
+	int c = block.getCol();
 	for (int i = 0; i < 4; i++) {
 		for (int j = 0; j < 4; j++) {
 			if (i + r < Util::MAXBOARDROW && j + c < Util::MAXBOARDCOL) {
@@ -401,7 +570,7 @@ void DisplayManager::showCells(const array<array<CellPtr, Util::MAXBOARDCOL>, Ut
 		for (int c = 0; c < Util::MAXBOARDCOL; c++) {
 			const auto& cell = cellList[r][c];
 			if (cell != nullptr) {
-				gotoxyFromRC(r, c); 
+				gotoxyFromRC(r, c);
 
 				drawCell(cell);
 			}

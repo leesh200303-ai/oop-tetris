@@ -10,6 +10,7 @@ namespace {
 
 inline constexpr int OPENING_PX_W = OPENING_COLS;      // 108 px
 inline constexpr int OPENING_PX_H = OPENING_ROWS * 2;  // 60 px
+inline constexpr double PI = 3.14159265358979323846;
 
 struct Clip {
 	int x0, y0, x1, y1;
@@ -30,11 +31,20 @@ constexpr Rgb SKY_HORIZ    { 40, 44, 78 };
 constexpr Rgb SKY_DIS_TOP  { 24, 12, 22 };
 constexpr Rgb SKY_DIS_MID  { 58, 22, 30 };
 constexpr Rgb SKY_DIS_HOR  { 98, 38, 34 };
+constexpr Rgb SKY_DAWN_TOP { 16, 22, 48 };
+constexpr Rgb SKY_DAWN_MID { 38, 44, 82 };
+constexpr Rgb SKY_DAWN_HOR { 94, 72, 92 };
 
 constexpr Rgb STAR_DIM     { 95, 110, 150 };
 constexpr Rgb STAR_MID     { 175, 192, 230 };
 constexpr Rgb STAR_BRIGHT  { 250, 252, 255 };
 constexpr Rgb STAR_GOLD    { 255, 232, 168 };
+
+// 스테이지 클리어 원형 노란 후광 팔레트
+constexpr Rgb HALO_SOFT    { 92, 74, 34 };
+constexpr Rgb HALO_MID     { 182, 142, 42 };
+constexpr Rgb HALO_BRIGHT  { 252, 214, 78 };
+constexpr Rgb HALO_CORE    { 255, 246, 178 };
 
 constexpr Rgb HILL_FAR     { 18, 24, 42 };
 constexpr Rgb GROUND_DARK  { 24, 34, 32 };
@@ -104,6 +114,20 @@ void setPx(PixelBuffer& buf, int x, int y, Rgb c, const Clip* clip = nullptr) {
 	}
 	if (x >= 0 && x < buf.width && y >= 0 && y < buf.height) {
 		buf.at(x, y) = c;
+	}
+}
+
+void blendPx(PixelBuffer& buf, int x, int y, Rgb c, double alpha, const Clip* clip = nullptr) {
+	if (clip != nullptr) {
+		if (x < clip->x0 || x >= clip->x1 || y < clip->y0 || y >= clip->y1) return;
+	}
+	if (x >= 0 && x < buf.width && y >= 0 && y < buf.height) {
+		const Rgb dst = buf.at(x, y);
+		buf.at(x, y) = {
+			static_cast<uint8_t>(dst.r * (1.0 - alpha) + c.r * alpha),
+			static_cast<uint8_t>(dst.g * (1.0 - alpha) + c.g * alpha),
+			static_cast<uint8_t>(dst.b * (1.0 - alpha) + c.b * alpha),
+		};
 	}
 }
 
@@ -214,6 +238,192 @@ void drawTinyHouse(PixelBuffer& buf, int x, int groundY, int w, int h, Rgb roof,
 	drawTriangle(buf, x + w / 2, topY - (w / 2 + 1), topY, w / 2 + 1, roof, clip);
 	if (w >= 6 && h >= 5) {
 		fillRect(buf, x + 2, topY + 2, x + 4, topY + 4, WIN_WARM, clip);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 원형 노란 후광 + 회전 광선 (완성된 건물 뒤에 배치)
+// ---------------------------------------------------------------------------
+void drawRotatingGoldenHalo(PixelBuffer& buf, int cx, int cy, double baseRadius, int haloFrame, const Clip* clip) {
+	const double rot = haloFrame * (PI / 12.0); // 15도씩 회전 (24프레임 1회전)
+	const double outerR = baseRadius + 5.5;
+	const int minX = (std::max)(clip->x0, static_cast<int>(cx - outerR - 2));
+	const int maxX = (std::min)(clip->x1 - 1, static_cast<int>(cx + outerR + 2));
+	const int minY = (std::max)(clip->y0, static_cast<int>(cy - outerR - 2));
+	const int maxY = (std::min)(clip->y1 - 1, static_cast<int>(cy + outerR + 2));
+
+	// 1) 부드러운 원형 황금 발광 + 8갈래 회전 광선
+	for (int y = minY; y <= maxY; ++y) {
+		for (int x = minX; x <= maxX; ++x) {
+			const double dx = static_cast<double>(x - cx);
+			const double dy = static_cast<double>(y - cy);
+			const double dist = std::sqrt(dx * dx + dy * dy);
+			if (dist > outerR) continue;
+
+			const double angle = std::atan2(dy, dx);
+			// 8방향 회전 광선 강도 (0.0 ~ 1.0)
+			const double rayWave = 0.5 + 0.5 * std::cos(8.0 * (angle - rot));
+			const double raySharp = std::pow(rayWave, 3.0);
+
+			// 원형 후광 테두리 링 (dist ≈ baseRadius)
+			const double ringDiff = std::abs(dist - baseRadius);
+			if (ringDiff <= 1.25) {
+				const Rgb ringColor = (rayWave > 0.65) ? HALO_CORE : HALO_BRIGHT;
+				blendPx(buf, x, y, ringColor, 0.92, clip);
+			}
+			else if (dist < baseRadius) {
+				// 링 안쪽 따뜻한 황금빛 + 회전 광선
+				const double radial = 1.0 - (dist / (std::max)(1.0, baseRadius));
+				const double alpha = (std::min)(0.85, 0.22 + radial * 0.35 + raySharp * 0.38);
+				const Rgb col = (raySharp > 0.55) ? HALO_BRIGHT : HALO_MID;
+				blendPx(buf, x, y, col, alpha, clip);
+			}
+			else {
+				// 링 바깥으로 뻗어 회전하는 빛줄기
+				const double falloff = 1.0 - (dist - baseRadius) / (outerR - baseRadius);
+				if (raySharp > 0.45) {
+					blendPx(buf, x, y, HALO_BRIGHT, falloff * raySharp * 0.85, clip);
+				}
+				else if (falloff > 0.35) {
+					blendPx(buf, x, y, HALO_SOFT, falloff * 0.35, clip);
+				}
+			}
+		}
+	}
+
+	// 2) 원형 궤도를 따라 공전하는 6개의 밝은 황금 빛망울
+	for (int i = 0; i < 6; ++i) {
+		const double a = rot + i * (PI / 3.0);
+		const int px = static_cast<int>(std::llround(cx + std::cos(a) * baseRadius));
+		const int py = static_cast<int>(std::llround(cy + std::sin(a) * baseRadius));
+		setPx(buf, px, py, HALO_CORE, clip);
+		setPx(buf, px + 1, py, HALO_BRIGHT, clip);
+		setPx(buf, px - 1, py, HALO_BRIGHT, clip);
+		setPx(buf, px, py + 1, HALO_BRIGHT, clip);
+		setPx(buf, px, py - 1, HALO_BRIGHT, clip);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 공통 스테이지 건물 4종 드로잉 (클리핑 영역에 맞춰 렌더링)
+// ---------------------------------------------------------------------------
+void drawStageBuildingGeometry(PixelBuffer& buf, StageBuilding building, int groundY, int cx, const Clip* clip) {
+	const int pxW = buf.width;
+	const int pxH = buf.height;
+
+	if (building == StageBuilding::FACTORY) {
+		fillRect(buf, 0, groundY, pxW, groundY + 1, GROUND_TOP, clip);
+		fillRect(buf, 0, groundY + 1, pxW, pxH, GROUND_DARK, clip);
+
+		fillRect(buf, 7, groundY - 15, 11, groundY - 8, FAC_CHIMNEY, clip);
+		fillRect(buf, 13, groundY - 13, 16, groundY - 8, FAC_CHIMNEY, clip);
+		drawCircle(buf, 9, groundY - 18, 2, SMOKE_LIGHT, clip);
+		drawCircle(buf, 12, groundY - 20, 2, SMOKE_DARK, clip);
+
+		fillRect(buf, 4, groundY - 8, 44, groundY, FAC_WALL, clip);
+		fillRect(buf, 4, groundY - 2, 44, groundY, FAC_DARK, clip);
+
+		for (int gx = 4; gx < 44; gx += 10) {
+			drawTriangle(buf, gx + 5, groundY - 11, groundY - 8, 5, FAC_ROOF, clip);
+		}
+		for (int wx = 7; wx <= 39; wx += 6) {
+			fillRect(buf, wx, groundY - 6, wx + 4, groundY - 3, WIN_WARM, clip);
+		}
+	}
+	else if (building == StageBuilding::FOUNTAIN) {
+		fillRect(buf, 0, groundY, pxW, groundY + 1, STONE_DARK, clip);
+		fillRect(buf, 0, groundY + 1, pxW, pxH, GROUND_DARK, clip);
+
+		fillRect(buf, cx - 18, groundY - 4, cx + 18, groundY, STONE_MID, clip);
+		fillRect(buf, cx - 19, groundY - 5, cx + 19, groundY - 4, STONE_LIGHT, clip);
+		fillRect(buf, cx - 16, groundY - 4, cx + 16, groundY - 3, WATER_DEEP, clip);
+
+		fillRect(buf, cx - 4, groundY - 12, cx + 4, groundY - 4, STONE_MID, clip);
+		fillRect(buf, cx - 9, groundY - 13, cx + 9, groundY - 11, STONE_LIGHT, clip);
+		fillRect(buf, cx - 2, groundY - 19, cx + 2, groundY - 13, STONE_LIGHT, clip);
+		fillRect(buf, cx - 4, groundY - 20, cx + 4, groundY - 18, STONE_LIGHT, clip);
+
+		fillRect(buf, cx - 1, groundY - 25, cx + 1, groundY - 20, WATER_BRIGHT, clip);
+		for (int dx = 1; dx <= 14; ++dx) {
+			int wy = (groundY - 24) + (dx * dx) / 9;
+			if (wy <= groundY - 5) {
+				Rgb wc = (dx % 2 == 0) ? WATER_BRIGHT : WATER_DEEP;
+				setPx(buf, cx - dx, wy, wc, clip);
+				setPx(buf, cx + dx, wy, wc, clip);
+				if (wy + 1 <= groundY - 5) {
+					setPx(buf, cx - dx, wy + 1, WATER_DEEP, clip);
+					setPx(buf, cx + dx, wy + 1, WATER_DEEP, clip);
+				}
+			}
+		}
+	}
+	else if (building == StageBuilding::CLOCK_TOWER) {
+		fillRect(buf, 0, groundY, pxW, groundY + 1, GROUND_TOP, clip);
+		fillRect(buf, 0, groundY + 1, pxW, pxH, GROUND_DARK, clip);
+
+		fillRect(buf, cx - 8, groundY - 8, cx + 8, groundY, TOWER_DARK, clip);
+		fillRect(buf, cx - 6, groundY - 25, cx + 6, groundY - 8, TOWER_WALL, clip);
+		fillRect(buf, cx + 4, groundY - 25, cx + 6, groundY - 8, TOWER_DARK, clip);
+
+		drawTriangle(buf, cx, groundY - 33, groundY - 25, 8, TOWER_ROOF, clip);
+		drawLine(buf, cx, groundY - 36, cx, groundY - 33, CLOCK_RIM, clip);
+
+		const int clockY = groundY - 19;
+		drawCircle(buf, cx, clockY, 4, CLOCK_RIM, clip);
+		drawCircle(buf, cx, clockY, 3, CLOCK_FACE, clip);
+		drawLine(buf, cx, clockY, cx, clockY - 3, CLOCK_HAND, clip);
+		drawLine(buf, cx, clockY, cx + 2, clockY, CLOCK_HAND, clip);
+
+		fillRect(buf, cx - 2, groundY - 5, cx + 2, groundY, PAL_GATE, clip);
+		fillRect(buf, cx - 1, groundY - 13, cx + 1, groundY - 10, WIN_WARM, clip);
+	}
+	else {
+		fillRect(buf, 0, groundY, pxW, groundY + 1, STONE_LIGHT, clip);
+		fillRect(buf, 0, groundY + 1, pxW, pxH, STONE_DARK, clip);
+
+		fillRect(buf, 2, groundY - 15, pxW - 2, groundY, PAL_WALL, clip);
+		fillRect(buf, 2, groundY - 3, pxW - 2, groundY, PAL_SHADE, clip);
+		for (int bx = 2; bx < pxW - 2; bx += 3) {
+			fillRect(buf, bx, groundY - 17, bx + 2, groundY - 15, PAL_WALL, clip);
+		}
+
+		const int outerTowers[] = { 6, pxW - 7 };
+		for (int tx : outerTowers) {
+			fillRect(buf, tx - 3, groundY - 23, tx + 4, groundY, PAL_WALL, clip);
+			fillRect(buf, tx + 2, groundY - 23, tx + 4, groundY, PAL_SHADE, clip);
+			drawTriangle(buf, tx, groundY - 30, groundY - 23, 4, PAL_ROOF, clip);
+			drawLine(buf, tx, groundY - 33, tx, groundY - 30, PAL_GOLD, clip);
+			fillRect(buf, tx + 1, groundY - 33, tx + 4, groundY - 31, PAL_BANNER, clip);
+		}
+
+		fillRect(buf, cx - 12, groundY - 23, cx + 12, groundY, PAL_WALL, clip);
+		const int innerTowers[] = { cx - 10, cx + 10 };
+		for (int tx : innerTowers) {
+			fillRect(buf, tx - 2, groundY - 27, tx + 3, groundY, PAL_WALL, clip);
+			drawTriangle(buf, tx, groundY - 32, groundY - 27, 3, PAL_ROOF, clip);
+			setPx(buf, tx, groundY - 33, PAL_GOLD, clip);
+		}
+
+		drawCircle(buf, cx, groundY - 23, 7, PAL_ROOF, clip);
+		fillRect(buf, cx - 8, groundY - 23, cx + 8, groundY - 15, PAL_WALL, clip);
+		fillRect(buf, cx - 7, groundY - 24, cx + 7, groundY - 22, PAL_GOLD, clip);
+		drawLine(buf, cx, groundY - 35, cx, groundY - 30, PAL_GOLD, clip);
+		fillRect(buf, cx + 1, groundY - 35, cx + 5, groundY - 32, PAL_BANNER, clip);
+
+		// 둥근 황금 테두리 정문 아치
+		drawCircle(buf, cx, groundY - 8, 5, PAL_GOLD, clip);
+		fillRect(buf, cx - 5, groundY - 8, cx + 6, groundY, PAL_GOLD, clip);
+		drawCircle(buf, cx, groundY - 8, 4, PAL_GATE, clip);
+		fillRect(buf, cx - 4, groundY - 8, cx + 5, groundY, PAL_GATE, clip);
+
+		for (int wx = 10; wx <= pxW - 12; wx += 5) {
+			if (std::abs(wx - cx) <= 6) continue;
+			fillRect(buf, wx, groundY - 12, wx + 2, groundY - 9, WIN_WARM, clip);
+			fillRect(buf, wx, groundY - 6, wx + 2, groundY - 4, WIN_WARM, clip);
+		}
+		for (int wx = cx - 6; wx <= cx + 4; wx += 4) {
+			fillRect(buf, wx, groundY - 19, wx + 2, groundY - 16, WIN_WARM, clip);
+		}
 	}
 }
 
@@ -340,11 +550,9 @@ PixelBuffer renderStageBuilding(StageBuilding building, int rows, int starFrame,
 	PixelBuffer buf(pxW, pxH, SKY_TOP);
 	Clip fullClip{ 0, 0, pxW, pxH };
 
-	// 1. 배경 밤하늘 + 반짝이는 별빛은 항상 전체 영역에 그림
 	drawSky(buf, SKY_TOP, SKY_MID, SKY_HORIZ, &fullClip);
 	drawTwinklingStars(buf, STAGE_STARS, starFrame, &fullClip);
 
-	// 2. 아래에서부터 revealedRows행(한 행 = 2픽셀)만큼만 건물이 드러나도록 클립 영역 제한
 	const int clampedRows = (revealedRows < 0) ? rows : std::clamp(revealedRows, 0, rows);
 	const int revealTopY = pxH - clampedRows * 2;
 	if (clampedRows <= 0) {
@@ -354,122 +562,180 @@ PixelBuffer renderStageBuilding(StageBuilding building, int rows, int starFrame,
 
 	const int groundY = pxH - 4;
 	const int cx = pxW / 2;
+	drawStageBuildingGeometry(buf, building, groundY, cx, &revealClip);
+	return buf;
+}
 
-	if (building == StageBuilding::FACTORY) {
-		fillRect(buf, 0, groundY, pxW, groundY + 1, GROUND_TOP, &revealClip);
-		fillRect(buf, 0, groundY + 1, pxW, pxH, GROUND_DARK, &revealClip);
+PixelBuffer renderStageClearHalo(StageBuilding building, int rows, int haloFrame) {
+	const int pxW = STAGE_ART_COLS;
+	const int pxH = (std::max)(8, rows * 2);
+	PixelBuffer buf(pxW, pxH, SKY_TOP);
+	Clip fullClip{ 0, 0, pxW, pxH };
 
-		fillRect(buf, 7, groundY - 15, 11, groundY - 8, FAC_CHIMNEY, &revealClip);
-		fillRect(buf, 13, groundY - 13, 16, groundY - 8, FAC_CHIMNEY, &revealClip);
-		drawCircle(buf, 9, groundY - 18, 2, SMOKE_LIGHT, &revealClip);
-		drawCircle(buf, 12, groundY - 20, 2, SMOKE_DARK, &revealClip);
+	drawSky(buf, SKY_TOP, SKY_MID, SKY_HORIZ, &fullClip);
+	drawTwinklingStars(buf, STAGE_STARS, haloFrame / 2, &fullClip);
 
-		fillRect(buf, 4, groundY - 8, 44, groundY, FAC_WALL, &revealClip);
-		fillRect(buf, 4, groundY - 2, 44, groundY, FAC_DARK, &revealClip);
+	const int groundY = pxH - 4;
+	const int cx = pxW / 2;
 
-		for (int gx = 4; gx < 44; gx += 10) {
-			drawTriangle(buf, gx + 5, groundY - 11, groundY - 8, 5, FAC_ROOF, &revealClip);
-		}
-		for (int wx = 7; wx <= 39; wx += 6) {
-			fillRect(buf, wx, groundY - 6, wx + 4, groundY - 3, WIN_WARM, &revealClip);
-		}
+	// 각 건물 실루엣에 맞춘 원형 노란 후광 중심과 반지름
+	int haloCy = groundY - 16;
+	double haloR = 14.0;
+	switch (building) {
+	case StageBuilding::FACTORY:
+		haloCy = groundY - 12;
+		haloR = 14.5;
+		break;
+	case StageBuilding::FOUNTAIN:
+		haloCy = groundY - 14;
+		haloR = 15.0;
+		break;
+	case StageBuilding::CLOCK_TOWER:
+		haloCy = groundY - 18;
+		haloR = 15.5;
+		break;
+	case StageBuilding::PALACE:
+		haloCy = groundY - 19;
+		haloR = 17.5;
+		break;
 	}
-	else if (building == StageBuilding::FOUNTAIN) {
-		fillRect(buf, 0, groundY, pxW, groundY + 1, STONE_DARK, &revealClip);
-		fillRect(buf, 0, groundY + 1, pxW, pxH, GROUND_DARK, &revealClip);
 
-		fillRect(buf, cx - 18, groundY - 4, cx + 18, groundY, STONE_MID, &revealClip);
-		fillRect(buf, cx - 19, groundY - 5, cx + 19, groundY - 4, STONE_LIGHT, &revealClip);
-		fillRect(buf, cx - 16, groundY - 4, cx + 16, groundY - 3, WATER_DEEP, &revealClip);
+	// 1) 완성 건물 뒤쪽에 회전하는 원형 노란 후광
+	drawRotatingGoldenHalo(buf, cx, haloCy, haloR, haloFrame, &fullClip);
+	// 2) 후광 앞쪽에 100% 완성된 건물 렌더링
+	drawStageBuildingGeometry(buf, building, groundY, cx, &fullClip);
+	return buf;
+}
 
-		fillRect(buf, cx - 4, groundY - 12, cx + 4, groundY - 4, STONE_MID, &revealClip);
-		fillRect(buf, cx - 9, groundY - 13, cx + 9, groundY - 11, STONE_LIGHT, &revealClip);
-		fillRect(buf, cx - 2, groundY - 19, cx + 2, groundY - 13, STONE_LIGHT, &revealClip);
-		fillRect(buf, cx - 4, groundY - 20, cx + 4, groundY - 18, STONE_LIGHT, &revealClip);
+PixelBuffer renderEndingScene(EndingSceneId scene, int animFrame) {
+	PixelBuffer buf(OPENING_PX_W, OPENING_PX_H, PANEL_BG);
+	Clip panel{ 2, 2, OPENING_PX_W - 2, OPENING_PX_H - 4 }; // 하단 안내줄 여백 확보
 
-		fillRect(buf, cx - 1, groundY - 25, cx + 1, groundY - 20, WATER_BRIGHT, &revealClip);
-		for (int dx = 1; dx <= 14; ++dx) {
-			int wy = (groundY - 24) + (dx * dx) / 9;
-			if (wy <= groundY - 5) {
-				Rgb wc = (dx % 2 == 0) ? WATER_BRIGHT : WATER_DEEP;
-				setPx(buf, cx - dx, wy, wc, &revealClip);
-				setPx(buf, cx + dx, wy, wc, &revealClip);
-				if (wy + 1 <= groundY - 5) {
-					setPx(buf, cx - dx, wy + 1, WATER_DEEP, &revealClip);
-					setPx(buf, cx + dx, wy + 1, WATER_DEEP, &revealClip);
-				}
+	if (scene == EndingSceneId::VICTORY) {
+		// [승리 엔딩] 4개 시설(공장 · 분수대 · 시계탑 · 왕궁)이 모두 복구된 소인국 파노라마
+		drawSky(buf, SKY_DAWN_TOP, SKY_DAWN_MID, SKY_DAWN_HOR, &panel);
+		drawTwinklingStars(buf, OPENING_STARS, animFrame / 2, &panel);
+
+		// 중앙 왕궁 뒤로 회전하는 웅장한 원형 노란 후광
+		drawRotatingGoldenHalo(buf, 54, 24, 18.0, animFrame, &panel);
+
+		// 원경 언덕 & 지면
+		const int groundY = 50;
+		for (int x = panel.x0; x < panel.x1; ++x) {
+			int hill = 45 + static_cast<int>(2.0 * std::sin(x * 0.09));
+			fillRect(buf, x, hill, x + 1, groundY, HILL_FAR, &panel);
+		}
+		fillRect(buf, panel.x0, groundY, panel.x1, groundY + 1, GROUND_TOP, &panel);
+		fillRect(buf, panel.x0, groundY + 1, panel.x1, panel.y1, GROUND_DARK, &panel);
+
+		// 1) 좌측: 복구된 공장 (x: 5..25)
+		fillRect(buf, 7, groundY - 12, 10, groundY - 6, FAC_CHIMNEY, &panel);
+		drawCircle(buf, 8, groundY - 14, 2, SMOKE_LIGHT, &panel);
+		fillRect(buf, 5, groundY - 6, 25, groundY, FAC_WALL, &panel);
+		for (int gx = 5; gx < 25; gx += 10) {
+			drawTriangle(buf, gx + 5, groundY - 9, groundY - 6, 5, FAC_ROOF, &panel);
+		}
+		for (int wx = 7; wx <= 20; wx += 5) {
+			fillRect(buf, wx, groundY - 4, wx + 3, groundY - 2, WIN_WARM, &panel);
+		}
+
+		// 2) 좌중앙: 복구된 분수대 (cx = 32)
+		const int fx = 32;
+		fillRect(buf, fx - 5, groundY - 3, fx + 6, groundY, STONE_MID, &panel);
+		fillRect(buf, fx - 1, groundY - 10, fx + 2, groundY - 3, STONE_LIGHT, &panel);
+		fillRect(buf, fx, groundY - 14, fx + 1, groundY - 10, WATER_BRIGHT, &panel);
+		for (int dx = 1; dx <= 4; ++dx) {
+			int wy = (groundY - 13) + dx * dx / 2;
+			if (wy < groundY - 3) {
+				setPx(buf, fx - dx, wy, WATER_BRIGHT, &panel);
+				setPx(buf, fx + dx, wy, WATER_BRIGHT, &panel);
 			}
 		}
-	}
-	else if (building == StageBuilding::CLOCK_TOWER) {
-		fillRect(buf, 0, groundY, pxW, groundY + 1, GROUND_TOP, &revealClip);
-		fillRect(buf, 0, groundY + 1, pxW, pxH, GROUND_DARK, &revealClip);
 
-		fillRect(buf, cx - 8, groundY - 8, cx + 8, groundY, TOWER_DARK, &revealClip);
-		fillRect(buf, cx - 6, groundY - 25, cx + 6, groundY - 8, TOWER_WALL, &revealClip);
-		fillRect(buf, cx + 4, groundY - 25, cx + 6, groundY - 8, TOWER_DARK, &revealClip);
+		// 3) 중앙: 복구된 대왕궁 (cx = 54, 폭 30px)
+		const int px = 54;
+		fillRect(buf, px - 15, groundY - 12, px + 15, groundY, PAL_WALL, &panel);
+		fillRect(buf, px - 15, groundY - 2, px + 15, groundY, PAL_SHADE, &panel);
+		// 외곽 쌍둥이 탑
+		for (int tx : { px - 13, px + 13 }) {
+			fillRect(buf, tx - 2, groundY - 19, tx + 3, groundY, PAL_WALL, &panel);
+			drawTriangle(buf, tx, groundY - 25, groundY - 19, 3, PAL_ROOF, &panel);
+			drawLine(buf, tx, groundY - 28, tx, groundY - 25, PAL_GOLD, &panel);
+			fillRect(buf, tx + 1, groundY - 28, tx + 4, groundY - 26, PAL_BANNER, &panel);
+		}
+		// 중앙 대형 돔 & 황금 깃발
+		fillRect(buf, px - 8, groundY - 18, px + 8, groundY, PAL_WALL, &panel);
+		drawCircle(buf, px, groundY - 19, 6, PAL_ROOF, &panel);
+		fillRect(buf, px - 7, groundY - 19, px + 7, groundY - 12, PAL_WALL, &panel);
+		fillRect(buf, px - 6, groundY - 20, px + 6, groundY - 18, PAL_GOLD, &panel);
+		drawLine(buf, px, groundY - 30, px, groundY - 25, PAL_GOLD, &panel);
+		fillRect(buf, px + 1, groundY - 30, px + 5, groundY - 27, PAL_BANNER, &panel);
+		// 정문 아치 & 창문
+		drawCircle(buf, px, groundY - 6, 3, PAL_GOLD, &panel);
+		fillRect(buf, px - 3, groundY - 6, px + 4, groundY, PAL_GOLD, &panel);
+		drawCircle(buf, px, groundY - 6, 2, PAL_GATE, &panel);
+		fillRect(buf, px - 2, groundY - 6, px + 3, groundY, PAL_GATE, &panel);
+		for (int wx = px - 10; wx <= px + 8; wx += 4) {
+			if (std::abs(wx - px) <= 3) continue;
+			fillRect(buf, wx, groundY - 9, wx + 2, groundY - 6, WIN_WARM, &panel);
+		}
 
-		drawTriangle(buf, cx, groundY - 33, groundY - 25, 8, TOWER_ROOF, &revealClip);
-		drawLine(buf, cx, groundY - 36, cx, groundY - 33, CLOCK_RIM, &revealClip);
+		// 4) 우중앙: 복구된 시계탑 (cx = 79)
+		const int tx = 79;
+		fillRect(buf, tx - 5, groundY - 6, tx + 5, groundY, TOWER_DARK, &panel);
+		fillRect(buf, tx - 4, groundY - 20, tx + 4, groundY - 6, TOWER_WALL, &panel);
+		drawTriangle(buf, tx, groundY - 27, groundY - 20, 5, TOWER_ROOF, &panel);
+		drawLine(buf, tx, groundY - 30, tx, groundY - 27, CLOCK_RIM, &panel);
+		drawCircle(buf, tx, groundY - 15, 3, CLOCK_RIM, &panel);
+		drawCircle(buf, tx, groundY - 15, 2, CLOCK_FACE, &panel);
+		setPx(buf, tx, groundY - 16, CLOCK_HAND, &panel);
+		setPx(buf, tx + 1, groundY - 15, CLOCK_HAND, &panel);
 
-		const int clockY = groundY - 19;
-		drawCircle(buf, cx, clockY, 4, CLOCK_RIM, &revealClip);
-		drawCircle(buf, cx, clockY, 3, CLOCK_FACE, &revealClip);
-		drawLine(buf, cx, clockY, cx, clockY - 3, CLOCK_HAND, &revealClip);
-		drawLine(buf, cx, clockY, cx + 2, clockY, CLOCK_HAND, &revealClip);
+		// 5) 우측: 다시 불이 켜진 소인국 작은 집들
+		drawTinyHouse(buf, 89, groundY, 7, 5, ROOF_RED, &panel);
+		drawTinyHouse(buf, 97, groundY, 7, 5, ROOF_BLUE, &panel);
 
-		fillRect(buf, cx - 2, groundY - 5, cx + 2, groundY, PAL_GATE, &revealClip);
-		fillRect(buf, cx - 1, groundY - 13, cx + 1, groundY - 10, WIN_WARM, &revealClip);
+		// 축하하는 소인들
+		const int peopleX[] = { 27, 38, 43, 66, 72, 87 };
+		for (int hx : peopleX) {
+			setPx(buf, hx, groundY - 2, STAR_GOLD, &panel);
+			setPx(buf, hx, groundY - 1, PAL_BANNER, &panel);
+		}
 	}
 	else {
-		fillRect(buf, 0, groundY, pxW, groundY + 1, STONE_LIGHT, &revealClip);
-		fillRect(buf, 0, groundY + 1, pxW, pxH, STONE_DARK, &revealClip);
+		// [게임 오버] 붉고 어두운 밤하늘 아래 재건이 멈춘 폐허와 꺼져가는 잔광
+		drawSky(buf, SKY_DIS_TOP, SKY_DIS_MID, SKY_DIS_HOR, &panel);
+		drawTwinklingStars(buf, OPENING_STARS, animFrame / 2, &panel);
 
-		fillRect(buf, 2, groundY - 15, pxW - 2, groundY, PAL_WALL, &revealClip);
-		fillRect(buf, 2, groundY - 3, pxW - 2, groundY, PAL_SHADE, &revealClip);
-		for (int bx = 2; bx < pxW - 2; bx += 3) {
-			fillRect(buf, bx, groundY - 17, bx + 2, groundY - 15, PAL_WALL, &revealClip);
-		}
+		const int groundY = 47;
+		// 어두운 연기 기둥
+		drawCircle(buf, 54, 24, 10, SMOKE_DARK, &panel);
+		drawCircle(buf, 45, 31, 7, SMOKE_DARK, &panel);
+		drawCircle(buf, 63, 30, 7, SMOKE_LIGHT, &panel);
 
-		const int outerTowers[] = { 6, pxW - 7 };
-		for (int tx : outerTowers) {
-			fillRect(buf, tx - 3, groundY - 23, tx + 4, groundY, PAL_WALL, &revealClip);
-			fillRect(buf, tx + 2, groundY - 23, tx + 4, groundY, PAL_SHADE, &revealClip);
-			drawTriangle(buf, tx, groundY - 30, groundY - 23, 4, PAL_ROOF, &revealClip);
-			drawLine(buf, tx, groundY - 33, tx, groundY - 30, PAL_GOLD, &revealClip);
-			fillRect(buf, tx + 1, groundY - 33, tx + 4, groundY - 31, PAL_BANNER, &revealClip);
-		}
+		// 그을린 지면 & 대형 크레이터
+		fillRect(buf, panel.x0, groundY, panel.x1, panel.y1, RUIN_GROUND, &panel);
+		drawCircle(buf, 54, 52, 16, CRATER_DARK, &panel);
+		fillRect(buf, 36, groundY, 72, 50, RUIN_GROUND, &panel);
+		drawCircle(buf, 54, 49, 12, CRATER_DARK, &panel);
 
-		fillRect(buf, cx - 12, groundY - 23, cx + 12, groundY, PAL_WALL, &revealClip);
-		const int innerTowers[] = { cx - 10, cx + 10 };
-		for (int tx : innerTowers) {
-			fillRect(buf, tx - 2, groundY - 27, tx + 3, groundY, PAL_WALL, &revealClip);
-			drawTriangle(buf, tx, groundY - 32, groundY - 27, 3, PAL_ROOF, &revealClip);
-			setPx(buf, tx, groundY - 33, PAL_GOLD, &revealClip);
-		}
+		// 맥동하며 꺼져가는 잔광
+		const Rgb ember = (animFrame % 6 < 3) ? CRATER_GLOW : METEOR_GLOW;
+		drawCircle(buf, 54, 48, 4, ember, &panel);
+		drawCircle(buf, 54, 48, 2, METEOR_TAIL, &panel);
 
-		drawCircle(buf, cx, groundY - 23, 7, PAL_ROOF, &revealClip);
-		fillRect(buf, cx - 8, groundY - 23, cx + 8, groundY - 15, PAL_WALL, &revealClip);
-		fillRect(buf, cx - 7, groundY - 24, cx + 7, groundY - 22, PAL_GOLD, &revealClip);
-		drawLine(buf, cx, groundY - 35, cx, groundY - 30, PAL_GOLD, &revealClip);
-		fillRect(buf, cx + 1, groundY - 35, cx + 5, groundY - 32, PAL_BANNER, &revealClip);
+		// 무너져 기울어진 시계탑 잔해 (좌측) & 성벽 잔해 (우측)
+		fillRect(buf, 14, 38, 22, groundY, TOWER_DARK, &panel);
+		drawLine(buf, 12, 39, 25, 35, TOWER_ROOF, &panel);
+		drawCircle(buf, 18, 42, 2, CLOCK_RIM, &panel);
 
-		// 둥근 황금 테두리 정문 아치
-		drawCircle(buf, cx, groundY - 8, 5, PAL_GOLD, &revealClip);
-		fillRect(buf, cx - 5, groundY - 8, cx + 6, groundY, PAL_GOLD, &revealClip);
-		drawCircle(buf, cx, groundY - 8, 4, PAL_GATE, &revealClip);
-		fillRect(buf, cx - 4, groundY - 8, cx + 5, groundY, PAL_GATE, &revealClip);
-
-		for (int wx = 10; wx <= pxW - 12; wx += 5) {
-			if (std::abs(wx - cx) <= 6) continue;
-			fillRect(buf, wx, groundY - 12, wx + 2, groundY - 9, WIN_WARM, &revealClip);
-			fillRect(buf, wx, groundY - 6, wx + 2, groundY - 4, WIN_WARM, &revealClip);
-		}
-		for (int wx = cx - 6; wx <= cx + 4; wx += 4) {
-			fillRect(buf, wx, groundY - 19, wx + 2, groundY - 16, WIN_WARM, &revealClip);
-		}
+		fillRect(buf, 82, 39, 96, groundY, PAL_SHADE, &panel);
+		drawLine(buf, 80, 39, 97, 42, PAL_ROOF, &panel);
+		fillRect(buf, 27, 44, 34, groundY, DEBRIS, &panel);
+		fillRect(buf, 73, 44, 79, groundY, DEBRIS, &panel);
 	}
 
+	drawRectBorder(buf, 1, 1, OPENING_PX_W - 1, OPENING_PX_H - 3, PANEL_LINE);
 	return buf;
 }
 

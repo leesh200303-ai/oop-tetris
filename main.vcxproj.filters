@@ -203,6 +203,9 @@
     <ClCompile Include="Cell.cpp">
       <Filter>소스 파일\Objects</Filter>
     </ClCompile>
+    <ClCompile Include="CutSceneArt.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
     <ClCompile Include="AugmentCardInfo.cpp">
       <Filter>소스 파일\Augments</Filter>
     </ClCompile>

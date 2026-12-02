@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <cstddef>
 #include <unordered_map>
@@ -25,9 +25,14 @@ private:
 	
 	int score = 0, lines = 0;
 	int turnId = 0;
+	int starTick = 0;
+	int starFrame = 0;
+	int endingTick = 0;
+	int endingFrame = 0;
 	std::size_t selectedAugmentIndex = 0;
 	bool gameOver = false;
 	bool gameCleared = false;
+	bool endingShown = false;
 	bool currentPieceCooled = false;
 	bool heldPieceCooled = false;
 	unordered_map<int, BlockType> placedBlockTypes;
@@ -57,6 +62,7 @@ private:
 	void handleEvents();
 	void setupAugmentCallbacks();
 	int getStageLineTarget();
+	int getRevealedArtRows();
 	void updateStageProgress();
 	void showHUD();
 	void showHUDAndBoard();
@@ -76,4 +82,3 @@ public:
 	AugmentManager& getAugmentManager() { return am; }
 	GameContext& getGameContext() { return ctx; }
 };
-
